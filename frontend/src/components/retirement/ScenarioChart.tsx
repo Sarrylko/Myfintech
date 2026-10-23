@@ -12,7 +12,7 @@ function ScenarioTooltip({ active, payload, label }: { active?: boolean; payload
   function fmt(n: number, compact = false): string { return compact ? fmtCompact(n) : fmtRaw(n); }
   if (!active || !payload?.length) return null;
   // Filter out the invisible band-floor area; show only Expected and Target
-  const visible = payload.filter(p => p.name === "Expected" || p.name === "Target");
+  const visible = payload.filter(p => p.name === "Expected" || p.name === "On-pace");
   if (!visible.length) return null;
   return (
     <div className="bg-slate-800 border border-slate-600 rounded-xl px-4 py-3 shadow-xl text-sm">
@@ -54,9 +54,9 @@ export default function ScenarioChart({ data, retirementAge }: { data: ScenarioP
         <Tooltip content={<ScenarioTooltip />} />
         <ReferenceLine x={retirementAge} stroke="#f59e0b" strokeWidth={1.5} strokeDasharray="4 3"
           label={{ value: `Retire ${retirementAge}`, fill: "#f59e0b", fontSize: 10, position: "insideTopRight" }} />
-        {/* Target wealth dashed line */}
+        {/* On-pace path: balance needed each year to hit the target with planned contributions */}
         <Area type="monotone" dataKey="required" stroke="#f59e0b" strokeWidth={1.5}
-          strokeDasharray="5 3" fill="none" dot={false} name="Target" />
+          strokeDasharray="5 3" fill="none" dot={false} name="On-pace" />
         {/* Band floor (pessimistic) — transparent fill, acts as base for stacking */}
         <Area type="monotone" dataKey="pessimistic" stroke="none"
           fill="url(#gradFloor)" dot={false} name="Poor Market" stackId="band" />

@@ -2993,6 +2993,9 @@ export interface RetirementProjection {
   monthly_saving_needed: number;
   on_track_pct: number;
   probability_of_success: number;
+  sustainable_annual_income?: number | null;
+  sustainable_confidence_pct?: number | null;
+  life_years_in_retirement?: number | null;
   tax_deferred_balance: number;
   taxable_investment_balance: number;
   tax_exempt_balance: number;

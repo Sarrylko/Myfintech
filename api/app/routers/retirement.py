@@ -135,6 +135,7 @@ _FIDELITY_BENCHMARKS: list[tuple[int, int]] = [
 _MC_SIMULATIONS = 500
 _MC_SIGMA = 0.12        # ~12% annual volatility for balanced 60/40 portfolio
 _MC_SEED = 42
+_MC_CONFIDENT_PCT = 85.0  # success rate treated as "on track" (sustainable-income solver target)
 
 # Social Security full retirement age (for those born 1943+)
 _SS_FULL_RETIREMENT_AGE = 67
@@ -227,10 +228,15 @@ def _monte_carlo_probability(
     inflation_rate: float,
     desired_annual_income: float,
     life_years_in_retirement: int,
+    guaranteed_income: list[tuple[int, float]] | None = None,
 ) -> float:
     """
     Monte Carlo probability of success (portfolio survival through retirement).
     Works in real (inflation-adjusted) dollars with fixed seed for reproducibility.
+
+    guaranteed_income: (retirement_year_offset, annual_real_amount) pairs, e.g. Social
+    Security starting 12 years into retirement. Each year the portfolio only funds the
+    part of desired income those sources don't cover.
     """
     if desired_annual_income <= 0 or life_years_in_retirement <= 0:
         return 99.0
@@ -238,6 +244,10 @@ def _monte_carlo_probability(
         return 1.0
 
     r_real = max(0.001, base_return - inflation_rate)
+    withdrawals = [
+        max(0.0, desired_annual_income - sum(amt for start, amt in (guaranteed_income or []) if k >= start))
+        for k in range(life_years_in_retirement)
+    ]
     rng = random.Random(_MC_SEED)
     successes = 0
 
@@ -249,9 +259,9 @@ def _monte_carlo_probability(
             portfolio = max(0.0, (portfolio + annual_contribution) * (1 + r_sim))
         # Distribution phase (constant real withdrawal each year)
         survived = True
-        for _ in range(life_years_in_retirement):
+        for k in range(life_years_in_retirement):
             r_sim = rng.gauss(r_real, _MC_SIGMA)
-            portfolio = portfolio * (1 + r_sim) - desired_annual_income
+            portfolio = portfolio * (1 + r_sim) - withdrawals[k]
             if portfolio <= 0:
                 survived = False
                 break
@@ -259,6 +269,20 @@ def _monte_carlo_probability(
             successes += 1
 
     return round(successes / _MC_SIMULATIONS * 100, 1)
+
+
+def _sustainable_income(confidence_pct: float, ceiling: float, **mc_kwargs) -> float:
+    """Highest desired annual income (real $) whose Monte Carlo success >= confidence_pct."""
+    lo, hi = 0.0, max(ceiling, 1.0)
+    while _monte_carlo_probability(desired_annual_income=hi, **mc_kwargs) >= confidence_pct and hi < 1e8:
+        lo, hi = hi, hi * 2
+    for _ in range(12):
+        mid = (lo + hi) / 2
+        if _monte_carlo_probability(desired_annual_income=mid, **mc_kwargs) >= confidence_pct:
+            lo = mid
+        else:
+            hi = mid
+    return lo
 
 
 # ─── Social Security delay credits ──────────────────────────────────────────
@@ -873,10 +897,16 @@ async def get_retirement_projection(
     s_opt = s_base = s_pess = retirement_assets
     scenario_projections: list[ScenarioProjection] = []
     yearly_projections: list[YearlyProjection] = []
+    target_nominal = target * (1 + inflation_r) ** n
     for i in range(n + 1):
         inf_factor = (1 + inflation_r) ** i
         age_i = current_age + i
-        req_i = (target / n * i) if n > 0 else target
+        # On-pace balance: what you'd need today-of-year-i so planned contributions
+        # at the expected return land exactly on the target at retirement.
+        m = n - i
+        growth = (1 + r) ** m
+        contrib_fv = annual_contribution * ((growth - 1) / r * (1 + r)) if r > 0 else annual_contribution * m
+        req_i = max(0.0, (target_nominal - contrib_fv) / growth) / inf_factor
         scenario_projections.append(ScenarioProjection(
             year=current_year + i,
             age=age_i,
@@ -911,15 +941,37 @@ async def get_retirement_projection(
         spouse_life_years = max(1, profile.spouse_life_expectancy_age - profile.spouse_retirement_age)
         life_years_in_retirement = max(life_years_in_retirement, spouse_life_years)
 
-    probability = _monte_carlo_probability(
+    # Social Security (estimates are monthly at FRA) + rental offset portfolio withdrawals
+    ss_monthly_base = float(profile.social_security_estimate or 0)
+    ss_adjusted = _apply_ss_delay_credits(ss_monthly_base, profile.social_security_start_age) * 12
+    ss_start_age = profile.social_security_start_age or max(62, profile.retirement_age)
+    guaranteed_income: list[tuple[int, float]] = []
+    if ss_adjusted > 0:
+        guaranteed_income.append((ss_start_age - profile.retirement_age, ss_adjusted))
+    spouse_ss_adjusted = 0.0
+    if profile.include_spouse and profile.spouse_social_security_estimate:
+        spouse_ss_adjusted = _apply_ss_delay_credits(
+            float(profile.spouse_social_security_estimate), profile.spouse_social_security_start_age
+        ) * 12
+        if spouse_ss_adjusted > 0 and profile.spouse_birth_year:
+            spouse_ss_start = profile.spouse_social_security_start_age or max(62, profile.spouse_retirement_age or 65)
+            spouse_age_at_retirement = profile.retirement_age - (profile.spouse_birth_year - profile.birth_year)
+            guaranteed_income.append((spouse_ss_start - spouse_age_at_retirement, spouse_ss_adjusted))
+    if rental_income > 0:
+        guaranteed_income.append((0, rental_income))
+
+    mc_kwargs = dict(
         starting_assets=retirement_assets,
         annual_contribution=annual_contribution,
         years_to_retirement=n,
         base_return=r,
         inflation_rate=inflation_r,
-        desired_annual_income=desired_income,
         life_years_in_retirement=life_years_in_retirement,
+        guaranteed_income=guaranteed_income,
     )
+    probability = _monte_carlo_probability(desired_annual_income=desired_income, **mc_kwargs)
+    # ~15 simulation runs; keep them off the event loop
+    sustainable_income = await asyncio.to_thread(_sustainable_income, _MC_CONFIDENT_PCT, desired_income, **mc_kwargs)
 
     # Required extra annual saving
     r_base_real = (1 + r) / (1 + inflation_r) - 1
@@ -939,24 +991,18 @@ async def get_retirement_projection(
         source_type="portfolio",
     ))
 
-    # Apply SS delay credits for income source display
-    ss_monthly_base = float(profile.social_security_estimate or 0)
-    ss_adjusted = _apply_ss_delay_credits(ss_monthly_base, profile.social_security_start_age)
     if ss_adjusted > 0:
         income_sources.append(IncomeSource(
             label="Social Security",
             annual_amount=round(ss_adjusted, 2),
             source_type="social_security",
         ))
-    if profile.include_spouse and profile.spouse_social_security_estimate:
-        spouse_ss_base = float(profile.spouse_social_security_estimate)
-        spouse_ss_adjusted = _apply_ss_delay_credits(spouse_ss_base, profile.spouse_social_security_start_age)
-        if spouse_ss_adjusted > 0:
-            income_sources.append(IncomeSource(
-                label="Spouse Social Security",
-                annual_amount=round(spouse_ss_adjusted, 2),
-                source_type="social_security",
-            ))
+    if spouse_ss_adjusted > 0:
+        income_sources.append(IncomeSource(
+            label="Spouse Social Security",
+            annual_amount=round(spouse_ss_adjusted, 2),
+            source_type="social_security",
+        ))
 
     if rental_income > 0:
         income_sources.append(IncomeSource(
@@ -1060,6 +1106,9 @@ async def get_retirement_projection(
         on_track_pct=round(on_track_pct, 1),
         probability_of_success=round(probability, 1),
         probability_method="monte_carlo",
+        sustainable_annual_income=round(sustainable_income, 2),
+        sustainable_confidence_pct=_MC_CONFIDENT_PCT,
+        life_years_in_retirement=life_years_in_retirement,
         tax_deferred_balance=round(tax_deferred_balance, 2),
         taxable_investment_balance=round(taxable_investment_balance, 2),
         tax_exempt_balance=round(tax_exempt_balance, 2),

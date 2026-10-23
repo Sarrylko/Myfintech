@@ -1219,6 +1219,25 @@ export default function RetirementPage() {
                     Update contributions →
                   </button>
                 </div>
+              ) : p.probability_of_success < 80 ? (
+                <div className="bg-amber-900/20 border border-amber-700/50 rounded-xl p-5">
+                  <p className="text-amber-400 text-xs font-semibold uppercase tracking-wider mb-2">Target Met, Plan at Risk</p>
+                  {p.sustainable_annual_income != null && (
+                    <p className="text-white text-xl font-bold mb-1">
+                      {fmt(p.sustainable_annual_income / 12)}<span className="text-slate-400 text-sm font-normal">/mo sustainable</span>
+                    </p>
+                  )}
+                  <p className="text-slate-300 text-xs leading-relaxed">
+                    You&apos;re projected to reach {fmt(p.retirement_wealth_target, true)}, but withdrawing {(swr * 100).toFixed(1)}%
+                    {p.life_years_in_retirement ? ` for ${p.life_years_in_retirement} years` : ""} runs out in too many market paths.
+                    {p.sustainable_annual_income != null &&
+                      ` Spending about ${fmt(p.sustainable_annual_income / 12)}/mo (incl. Social Security and rental) gives a ${(p.sustainable_confidence_pct ?? 85).toFixed(0)}% success rate.`}
+                  </p>
+                  <button type="button" onClick={() => setShowForm(true)}
+                    className="mt-3 text-xs text-amber-400 hover:text-amber-300 transition font-medium">
+                    Adjust plan →
+                  </button>
+                </div>
               ) : (
                 <div className="bg-emerald-900/20 border border-emerald-700/50 rounded-xl p-5">
                   <p className="text-emerald-400 text-xs font-semibold uppercase tracking-wider mb-2">On Track</p>
@@ -1253,7 +1272,7 @@ export default function RetirementPage() {
                 </span>
                 <span className="flex items-center gap-1.5">
                   <span className="w-4 h-0.5 border-t border-dashed border-amber-400 inline-block" />
-                  Target
+                  On-pace path
                 </span>
               </div>
             </div>
@@ -1283,7 +1302,7 @@ export default function RetirementPage() {
           <div className="bg-slate-800 rounded-2xl border border-slate-700 p-6">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-base font-semibold text-white">Progress Toward Goal</h2>
-              <span className={`text-sm font-bold ${probColor}`}>{progressPct.toFixed(0)}% saved</span>
+              <span className={`text-sm font-bold ${progressPct >= 80 ? "text-emerald-400" : progressPct >= 50 ? "text-amber-400" : "text-red-400"}`}>{progressPct.toFixed(0)}% saved</span>
             </div>
             <div className="relative h-4 bg-slate-700 rounded-full overflow-hidden mb-3">
               <div
