@@ -11,6 +11,9 @@ import {
   UserResponse,
 } from "@/lib/api";
 
+// Document types the intake agent reads (paystubs, W-2s; 1099s are cross-checked)
+const INTAKE_CATEGORIES = ["pay_stub", "w2", "1099_int", "1099_div", "1099_b", "1099_r"];
+
 export function fmtFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -185,7 +188,7 @@ export default function DocumentsTab({
           description: uploadDescription.trim() || null,
         });
       setDocs((prev) => [doc, ...prev]);
-      if (doc.category === "pay_stub") setTimeout(intakes.reload, 1500);
+      if (INTAKE_CATEGORIES.includes(doc.category)) setTimeout(intakes.reload, 1500);
       setSelectedFile(null);
       setUploadDescription("");
     } catch (e) {
@@ -384,7 +387,7 @@ export default function DocumentsTab({
                       {doc.description && (
                         <span className="text-xs text-gray-500 italic truncate">{doc.description}</span>
                       )}
-                      {doc.category === "pay_stub" && (
+                      {INTAKE_CATEGORIES.includes(doc.category) && (
                         <DocumentIntakeControl intake={intakes.byDoc[doc.id]} onRun={() => intakes.run(doc.id)} />
                       )}
                     </div>

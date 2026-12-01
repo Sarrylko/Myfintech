@@ -405,6 +405,36 @@ async def _bundle_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, a
     return {"items": list(reversed(results))}
 
 
+# ─── document.crosscheck (a finding to review; changes nothing) ──────────────
+
+class CrossCheckFinding(BaseModel):
+    label: str = Field(min_length=1, max_length=300)
+    document_value: str | None = None
+    app_value: str | None = None
+    difference: str | None = None
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class DocumentCrossCheck(BaseModel):
+    document: dict = Field(description="{kind, id, filename} of the source document")
+    findings: list[CrossCheckFinding] = Field(min_length=1, max_length=50)
+    matched: list[str] = Field(default_factory=list, description="Figures that agree with the app")
+
+
+async def _crosscheck_preview(db: AsyncSession, hh: uuid.UUID, p: DocumentCrossCheck) -> dict:
+    name = p.document.get("filename") or "document"
+    return {"summary": f"{len(p.findings)} difference(s) between {name} and the app",
+            "findings": [f.model_dump() for f in p.findings], "matched": p.matched, "warnings": []}
+
+
+async def _crosscheck_apply(db: AsyncSession, hh: uuid.UUID, p: DocumentCrossCheck) -> tuple[None, dict]:
+    return None, {"reviewed": True}
+
+
+async def _crosscheck_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
+    return {"reviewed": False}
+
+
 # ─── Registry ────────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
@@ -432,6 +462,9 @@ ACTION_TYPES: dict[str, ActionType] = {
     "document.intake": ActionType(
         DocumentIntakeBundle, "Several changes read from one document, approved and undone together",
         _bundle_preview, _bundle_apply, _bundle_revert),
+    "document.crosscheck": ActionType(
+        DocumentCrossCheck, "Differences between a tax form and the app, for a person to review (changes nothing)",
+        _crosscheck_preview, _crosscheck_apply, _crosscheck_revert),
 }
 
 

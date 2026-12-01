@@ -39,7 +39,45 @@ const ACTION_LABEL: Record<string, string> = {
   "lease.payment.add": "Record rent payment",
   "salary.withholding.upsert": "Update W-2 figures",
   "document.intake": "From a document",
+  "document.crosscheck": "Tax form check",
 };
+
+type Finding = { label: string; document_value: string | null; app_value: string | null; difference: string | null; note: string | null };
+
+function CrossCheckDetails({ preview }: { preview: Record<string, unknown> }) {
+  const findings = (preview.findings as Finding[] | undefined) ?? [];
+  const matched = (preview.matched as string[] | undefined) ?? [];
+  return (
+    <div className="space-y-3">
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead className="text-content-muted">
+            <tr>
+              <th className="text-left py-1 pr-3 font-medium">Item</th>
+              <th className="text-right py-1 pr-3 font-medium">Form</th>
+              <th className="text-right py-1 pr-3 font-medium">App</th>
+              <th className="text-right py-1 font-medium">Difference</th>
+            </tr>
+          </thead>
+          <tbody>
+            {findings.map((f, i) => (
+              <tr key={i} className="border-t border-border-subtle align-top">
+                <td className="py-1.5 pr-3">
+                  <span className="font-medium text-content-primary">{f.label}</span>
+                  {f.note && <span className="block text-content-muted">{f.note}</span>}
+                </td>
+                <td className="py-1.5 pr-3 text-right tabular-nums">{f.document_value ?? "—"}</td>
+                <td className="py-1.5 pr-3 text-right tabular-nums text-content-muted">{f.app_value ?? "—"}</td>
+                <td className="py-1.5 text-right tabular-nums font-medium">{f.difference ?? "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {matched.length > 0 && <p className="text-xs text-content-muted">✓ Matches the app: {matched.join(" · ")}</p>}
+    </div>
+  );
+}
 
 type Change = { field: string; from: string | null; to: string | null };
 type IntakeItem = { label: string; action_type: string; summary?: string; changes?: Change[] | null; warnings?: string[] };
@@ -126,6 +164,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
     : null;
   const changes = Array.isArray(preview.changes) ? (preview.changes as Change[]) : null;
   const isIntake = p.action_type === "document.intake";
+  const isCheck = p.action_type === "document.crosscheck";
 
   return (
     <div className="space-y-3">
@@ -164,6 +203,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
       )}
       {changes && changes.length > 0 && <ChangesTable changes={changes} />}
       {isIntake && <IntakeDetails preview={preview} />}
+      {isCheck && <CrossCheckDetails preview={preview} />}
       <details className="text-xs">
         <summary className="cursor-pointer text-content-muted">Exact change (payload)</summary>
         <pre className="mt-2 p-3 bg-subtle rounded-lg overflow-x-auto">{JSON.stringify(p.payload, null, 2)}</pre>
@@ -203,7 +243,9 @@ function ProposalCard({ p, onChanged }: { p: AgentProposal; onChanged: () => voi
       <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 mb-1">
-            <Badge variant={STATUS_VARIANT[p.status]}>{p.status}</Badge>
+            <Badge variant={STATUS_VARIANT[p.status]}>
+              {p.action_type === "document.crosscheck" && p.status === "applied" ? "reviewed" : p.status}
+            </Badge>
             <Badge variant="purple">{ACTION_LABEL[p.action_type] ?? p.action_type}</Badge>
           </div>
           <h3 className="font-semibold text-content-primary">{p.title}</h3>
@@ -214,7 +256,12 @@ function ProposalCard({ p, onChanged }: { p: AgentProposal; onChanged: () => voi
           </p>
         </div>
         <div className="flex gap-2 shrink-0">
-          {p.status === "pending" && (
+          {p.status === "pending" && p.action_type === "document.crosscheck" && (
+            <Button size="sm" loading={busy === "approve"} disabled={!!busy} onClick={() => run("approve")}>
+              Mark reviewed
+            </Button>
+          )}
+          {p.status === "pending" && p.action_type !== "document.crosscheck" && (
             <>
               <Button size="sm" loading={busy === "approve"} disabled={!!busy} onClick={() => run("approve")}>
                 Approve
@@ -224,7 +271,7 @@ function ProposalCard({ p, onChanged }: { p: AgentProposal; onChanged: () => voi
               </Button>
             </>
           )}
-          {p.status === "applied" && (
+          {p.status === "applied" && p.action_type !== "document.crosscheck" && (
             <Button size="sm" variant="secondary" loading={busy === "revert"} disabled={!!busy} onClick={() => run("revert")}>
               Undo
             </Button>

@@ -364,7 +364,8 @@ async def _paystub(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", dat
            " Health insurance (W-2 box 12DD) is left as it is: the W-2 figure includes the employer's share,"
            " which a paystub doesn't show.")
     return {
-        "items": [item], "skipped": [], "checks": checks, "document_extra": {"date": pay_date.isoformat()},
+        "items": [item], "skipped": [], "checks": checks,
+        "document_extra": {"date": pay_date.isoformat(), "form": "paystub"},
         "title": f"Paystub {pay_date}: {user.full_name}'s {pay_date.year} salary figures",
         "rationale": f"Read from {doc.row.filename} by the local model. {how}",
         "summary": f"Paystub {pay_date} for {user.full_name} ({freq}, {remaining} payday(s) left)",
@@ -576,6 +577,7 @@ async def _extract_statement(text: str | None, images: list[str] | None) -> dict
 
 EXTRACTORS = {"paystub": _extract_paystub, "owner_statement": _extract_statement}
 BUILDERS = {"paystub": _paystub, "owner_statement": _owner_statement}
+SALARY_TYPES = ("paystub", "w2")
 
 
 async def queue(db: AsyncSession, household_id: uuid.UUID, kind: str, doc_id: uuid.UUID) -> DocumentIntake:
@@ -595,25 +597,29 @@ async def _set(db: AsyncSession, row: DocumentIntake, **fields) -> None:
     await db.commit()
 
 
-async def _supersede_paystubs(db: AsyncSession, hh: uuid.UUID, built: dict) -> str | None:
-    """Reject older pending paystub proposals for the same person and year. Returns the date of a
-    newer pending one instead, if there is one (then this stub shouldn't be proposed)."""
+def _salary_rank(document: dict) -> tuple[bool, str]:
+    return (document.get("form") == "w2", document.get("date") or "")
+
+
+async def _supersede_salary(db: AsyncSession, hh: uuid.UUID, built: dict) -> str | None:
+    """Reject pending salary proposals (paystub or W-2) for the same person and year that this one
+    outranks. If a pending one outranks this, return a description of it (then don't propose this)."""
     target = built["items"][0]["payload"]
-    mine = built["document_extra"]["date"]
+    mine = built["document_extra"]
     pending = (await db.execute(select(AgentProposal).where(
         AgentProposal.household_id == hh, AgentProposal.status == "pending", AgentProposal.source == SOURCE,
         AgentProposal.action_type == "document.intake"))).scalars().all()
-    for p in pending:
-        items = (p.payload or {}).get("items") or []
-        theirs = ((p.payload or {}).get("document") or {}).get("date")
-        if not (items and items[0].get("action_type") == "salary.withholding.upsert" and theirs
+    for prop in pending:
+        items = (prop.payload or {}).get("items") or []
+        theirs = (prop.payload or {}).get("document") or {}
+        if not (items and items[0].get("action_type") == "salary.withholding.upsert" and theirs.get("date")
                 and items[0]["payload"].get("user_id") == target["user_id"]
                 and items[0]["payload"].get("year") == target["year"]):
             continue
-        if theirs > mine:
-            return theirs
-        p.status, p.error = "rejected", f"Replaced by the paystub dated {mine}"
-        p.decided_at = datetime.now(timezone.utc)
+        if _salary_rank(theirs) > _salary_rank(mine):
+            return "a W-2" if theirs.get("form") == "w2" else f"a newer paystub ({theirs['date']})"
+        prop.status, prop.decided_at = "rejected", datetime.now(timezone.utc)
+        prop.error = ("Replaced by the W-2" if mine.get("form") == "w2" else f"Replaced by the paystub dated {mine['date']}")
     return None
 
 
@@ -642,25 +648,31 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
         built = await BUILDERS[dtype](db, hh, doc, data)
         await _set(db, row, detected_type=dtype, extracted=data)
 
-        if not built["items"]:
-            await _set(db, row, status="no_changes", summary=built["summary"])
-            return row
-
-        if dtype == "paystub":
-            newer = await _supersede_paystubs(db, hh, built)
-            if newer:
-                await _set(db, row, status="no_changes",
-                           summary=built["summary"] + f" — a newer paystub ({newer}) is already waiting for approval")
+        action = built.get("action_type", "document.intake")
+        document = {"kind": row.doc_kind, "id": str(row.doc_id), "filename": doc.row.filename,
+                    **built.get("document_extra", {})}
+        if action == "document.crosscheck":
+            if not built["findings"]:
+                await _set(db, row, status="no_changes", summary=built["summary"])
                 return row
+            payload = {"document": document, "findings": built["findings"], "matched": built.get("matched", [])}
+        else:
+            if not built["items"]:
+                await _set(db, row, status="no_changes", summary=built["summary"])
+                return row
+            if dtype in SALARY_TYPES:
+                ahead = await _supersede_salary(db, hh, built)
+                if ahead:
+                    await _set(db, row, status="no_changes",
+                               summary=built["summary"] + f" — {ahead} for the same year is already waiting for approval")
+                    return row
+            payload = {"document": document, "items": built["items"], "skipped": built["skipped"],
+                       "checks": built["checks"]}
+        parsed = parse_payload(action, payload)
+        preview = await ACTION_TYPES[action].preview(db, hh, parsed)
 
-        payload = {"document": {"kind": row.doc_kind, "id": str(row.doc_id), "filename": doc.row.filename,
-                                **built.get("document_extra", {})},
-                   "items": built["items"], "skipped": built["skipped"], "checks": built["checks"]}
-        parsed = parse_payload("document.intake", payload)
-        preview = await ACTION_TYPES["document.intake"].preview(db, hh, parsed)
-
-        # A paystub whose figures already match needs no proposal
-        if dtype == "paystub" and all(not it.get("changes") for it in preview["items"]):
+        # Salary figures that already match need no proposal
+        if dtype in SALARY_TYPES and all(not it.get("changes") for it in preview["items"]):
             await _set(db, row, status="no_changes", summary=built["summary"] + " — figures already up to date")
             return row
 
@@ -673,7 +685,7 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
                 AgentProposal.status == "pending")
             .values(status="rejected", error="Replaced by a newer intake run", decided_at=datetime.now(timezone.utc))
         )
-        proposal = AgentProposal(household_id=hh, agent_key_id=None, source=SOURCE, action_type="document.intake",
+        proposal = AgentProposal(household_id=hh, agent_key_id=None, source=SOURCE, action_type=action,
                                  title=built["title"], rationale=built["rationale"],
                                  payload=parsed.model_dump(mode="json"), preview=preview)
         db.add(proposal)
@@ -713,3 +725,7 @@ def run_intake_task(self, intake_id: str) -> None:
     except local_llm.LocalLLMUnavailable as e:
         log.info("Intake %s waiting for the local model: %s", intake_id, e)
         raise self.retry(exc=e)
+
+
+# W-2 and 1099 handlers register into SUPPORTED / EXTRACTORS / BUILDERS
+from app.services import intake_tax  # noqa: E402,F401
