@@ -27,13 +27,13 @@ def local_llm_url() -> str:
 
 
 def _payload(messages: list[dict], model: str | None, num_ctx: int, temperature: float,
-             json_format: bool) -> dict[str, Any]:
+             json_format: bool, think: bool = False) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "model": model or settings.local_llm_model,
         "messages": messages,
         "stream": False,
-        # Qwen3 "thinking" roughly triples the time for no gain on extraction tasks
-        "think": False,
+        # Qwen3 "thinking" roughly triples the time; worth it only for judgement calls
+        "think": think,
         "keep_alive": "30m",
         "options": {"temperature": temperature, "num_ctx": num_ctx},
     }
@@ -58,11 +58,13 @@ def chat_sync(messages: list[dict], *, model: str | None = None, num_ctx: int = 
 
 
 async def chat(messages: list[dict], *, model: str | None = None, num_ctx: int = 8192,
-               temperature: float = 0.1, json_format: bool = False, timeout: float = 300) -> str:
+               temperature: float = 0.1, json_format: bool = False, timeout: float = 300,
+               think: bool = False) -> str:
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             return _content(await client.post(f"{local_llm_url()}/api/chat",
-                                              json=_payload(messages, model, num_ctx, temperature, json_format)))
+                                              json=_payload(messages, model, num_ctx, temperature, json_format,
+                                                            think)))
     except httpx.ConnectError as e:
         raise LocalLLMUnavailable(f"The local model at {local_llm_url()} isn't answering (is the PC on?)") from e
 

@@ -49,6 +49,7 @@ Rules:
 - "out" is money spent or sent; "in" is money received. Money in is usually Income or Transfers.
 - A card payment ("Payment Thank You", "Autopay") seen on a credit card account is Transfers > Credit Card Payment.
 - Moving money between the household's own accounts is Transfers.
+- Follow how this household already categorized similar payees (examples below) when they fit.
 - rule_text: no dates, amounts, reference or confirmation numbers; null if there isn't any.
 - Use null for category when you can't tell; a wrong guess is worse than none."""
 
@@ -84,6 +85,49 @@ def _rule_text(suggested: str | None, names: list[str]) -> str | None:
     return prefix if len(prefix) >= 6 and ok(prefix) else None
 
 
+IN_GROUPS = ("Income", "Transfers", "Financial")   # money received can only be one of these
+THINK = True   # the model's thinking mode: slower, but noticeably better at picking categories
+
+
+def _direction_ok(label: str, group: list) -> bool:
+    flows = {t.amount > 0 for t, _ in group}           # True = money out
+    top = label.split(" > ", 1)[0]
+    if flows == {False}:
+        return top in IN_GROUPS
+    if flows == {True}:
+        return top != "Income"
+    return True
+
+
+async def _examples_index(db: AsyncSession, hh: uuid.UUID) -> list[tuple[set[str], str, str]]:
+    """Distinct (words, description, label) for transactions that already have a real category."""
+    rows = (await db.execute(
+        select(Transaction.name, Transaction.plaid_category).where(
+            Transaction.household_id == hh, Transaction.plaid_category.isnot(None),
+            func.lower(func.trim(Transaction.plaid_category)).notin_(list(UNCATEGORIZED)))
+        .distinct().limit(5000))).all()
+    out = []
+    for name, label in rows:
+        words = {w for w in re.findall(r"[a-z]{3,}", (name or "").lower()) if w not in NOISE}
+        if words:
+            out.append((words, name, label))
+    return out
+
+
+def _examples(index: list, merchant: str, limit: int = 6) -> list[str]:
+    want = {w for w in re.findall(r"[a-z]{3,}", merchant.lower()) if w not in NOISE}
+    scored = sorted(((len(want & words), name, label) for words, name, label in index if want & words),
+                    key=lambda x: -x[0])
+    seen, out = set(), []
+    for _, name, label in scored:
+        if (name, label) not in seen:
+            seen.add((name, label))
+            out.append(f'- "{name}" → {label}')
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _fix_label(raw: str | None, labels: list[str]) -> str | None:
     if not raw:
         return None
@@ -113,14 +157,18 @@ async def _candidates(db: AsyncSession, hh: uuid.UUID, since: date) -> list[tupl
     return [(t, a) for t, a in rows if str(t.id) not in seen]
 
 
-async def _ask(merchant: str, group: list[tuple[Transaction, Account | None]], labels: list[str]) -> dict:
+async def _ask(merchant: str, group: list[tuple[Transaction, Account | None]], labels: list[str],
+               examples: list[str] | None = None) -> dict:
     accounts = {f"{a.name} ({a.type})" if a else "unknown account" for _, a in group}
     lines = [f"- {t.date.date()} \"{t.name}\" {abs(t.amount):.2f} {'out' if t.amount > 0 else 'in'}"
              for t, _ in group[:6]]
     user = (f"Payee: {merchant}\nAccount(s): {', '.join(sorted(accounts))}\n"
             f"{len(group)} transaction(s), for example:\n" + "\n".join(lines))
+    if examples:
+        user += "\n\nHow this household categorized similar transactions:\n" + "\n".join(examples)
     raw = await local_llm.chat([{"role": "system", "content": PROMPT.format(labels="\n".join(labels))},
-                                {"role": "user", "content": user}], json_format=True, temperature=0, num_ctx=8192)
+                                {"role": "user", "content": user}], json_format=True, temperature=0, num_ctx=8192,
+                               think=THINK, timeout=600)
     try:
         data = json.loads(raw)
         return data if isinstance(data, dict) else {}
@@ -138,14 +186,17 @@ async def categorize(db: AsyncSession, hh: uuid.UUID, since: date) -> dict:
     for t, a in await _candidates(db, hh, since):
         groups[merchant_key(t)].append((t, a))
     ordered = sorted(groups.items(), key=lambda kv: (-len(kv[1]), -float(sum(abs(t.amount) for t, _ in kv[1]))))
+    index = await _examples_index(db, hh)
     rules = (await db.execute(select(CategorizationRule).where(
         CategorizationRule.household_id == hh, CategorizationRule.is_active == True))).scalars().all()  # noqa: E712
 
     stats = {"merchants": len(groups), "transactions": sum(len(g) for g in groups.values()),
              "proposed": 0, "unsure": 0, "over_limit": max(0, len(groups) - MAX_MERCHANTS)}
     for merchant, group in ordered[:MAX_MERCHANTS]:
-        answer = await _ask(merchant, group, labels)
+        answer = await _ask(merchant, group, labels, _examples(index, merchant))
         label = _fix_label(answer.get("category"), labels)
+        if label and not _direction_ok(label, group):
+            label = None   # e.g. money received put in a spending or savings category
         try:
             confidence = float(answer.get("confidence") or 0)
         except (TypeError, ValueError):
