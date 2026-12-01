@@ -2458,6 +2458,7 @@ const DOCUMENT_CATEGORIES = [
   { value: "inspection", label: "Inspection" },
   { value: "appraisal", label: "Appraisal" },
   { value: "owner_statement", label: "Owner Statement" },
+  { value: "lease", label: "Lease (new tenant)" },
   { value: "other", label: "Other" },
 ];
 
@@ -2469,6 +2470,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   inspection: "bg-orange-100 text-orange-700",
   appraisal: "bg-indigo-100 text-indigo-700",
   owner_statement: "bg-teal-100 text-teal-700",
+  lease: "bg-pink-100 text-pink-700",
   other: "bg-gray-100 text-gray-600",
 };
 
@@ -2513,7 +2515,7 @@ function DocumentsTab({
         category || null,
         description.trim() || null);
       onUpdate([doc, ...docs]);
-      if (doc.category === "owner_statement") setTimeout(intakes.reload, 1500);
+      if (doc.category === "owner_statement" || doc.category === "lease") setTimeout(intakes.reload, 1500);
       setSelectedFile(null);
       setCategory("");
       setDescription("");
@@ -2619,7 +2621,7 @@ function DocumentsTab({
                   {doc.description && (
                     <span className="text-xs text-gray-500 italic truncate">{doc.description}</span>
                   )}
-                  {doc.category === "owner_statement" && (
+                  {(doc.category === "owner_statement" || doc.category === "lease") && (
                     <DocumentIntakeControl intake={intakes.byDoc[doc.id]} onRun={() => intakes.run(doc.id)} />
                   )}
                 </div>

@@ -58,9 +58,10 @@ async def run_intake(body: RunBody, user: User = Depends(get_human_user), db: As
         raise HTTPException(404, str(e))
     except document_qa.DocumentQAError as e:
         raise HTTPException(422, str(e))
-    if document_intake.intake_type(body.kind, getattr(doc.row, "category", None)) is None:
-        raise HTTPException(422, "Intake handles pay stubs, W-2s and 1099-INT/DIV/B/R (Taxes → Documents) and "
-                                 "owner statements (Property documents → Owner Statement) so far.")
+    if document_intake.intake_type(body.kind, getattr(doc.row, "category", None), doc.row) is None:
+        raise HTTPException(422, "Intake reads pay stubs, W-2s and 1099s (Taxes → Documents), owner statements and "
+                                 "new leases (property documents), signed leases and addendums (lease documents), "
+                                 "and documents uploaded on an insurance policy.")
     running = (await db.execute(select(DocumentIntake).where(
         DocumentIntake.doc_kind == body.kind, DocumentIntake.doc_id == body.document_id,
         DocumentIntake.status.in_(("queued", "running"))))).scalars().first()

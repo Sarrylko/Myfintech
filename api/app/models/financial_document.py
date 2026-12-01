@@ -28,6 +28,10 @@ class FinancialDocument(Base):
     category: Mapped[str] = mapped_column(
         String(30), default="other"
     )  # see full taxonomy in schemas/financial_document.py
+    # Set when uploaded on a policy (Insurance page); the intake agent reads it as that policy's document
+    insurance_policy_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("insurance_policies.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     reference_year: Mapped[int | None] = mapped_column(
         Integer, nullable=True, index=True
     )  # tax/fiscal year — None for timeless docs (wills, insurance policies)

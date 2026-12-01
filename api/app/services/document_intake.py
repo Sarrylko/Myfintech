@@ -48,7 +48,11 @@ class IntakeError(ValueError):
     """The document can't be turned into a proposal; the message is shown on the document."""
 
 
-def intake_type(kind: str, category: str | None) -> str | None:
+def intake_type(kind: str, category: str | None, row: Any = None) -> str | None:
+    """Which intake handler reads this document, or None. A financial document uploaded on an
+    insurance policy is that policy's document whatever its category."""
+    if kind == "financial" and getattr(row, "insurance_policy_id", None):
+        return "insurance"
     return SUPPORTED.get((kind, category or ""))
 
 
@@ -578,6 +582,7 @@ async def _extract_statement(text: str | None, images: list[str] | None, doc=Non
 EXTRACTORS = {"paystub": _extract_paystub, "owner_statement": _extract_statement}
 BUILDERS = {"paystub": _paystub, "owner_statement": _owner_statement}
 SALARY_TYPES = ("paystub", "w2")
+UPDATE_TYPES = ("salary.withholding.upsert", "lease.update", "insurance.policy.update")
 
 
 async def queue(db: AsyncSession, household_id: uuid.UUID, kind: str, doc_id: uuid.UUID) -> DocumentIntake:
@@ -636,7 +641,7 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
     hh = row.household_id
     try:
         doc = await document_qa._load(db, hh, row.doc_kind, row.doc_id)
-        dtype = intake_type(row.doc_kind, getattr(doc.row, "category", None))
+        dtype = intake_type(row.doc_kind, getattr(doc.row, "category", None), doc.row)
         if dtype is None:
             await _set(db, row, status="unsupported", summary="This document type isn't handled by intake yet")
             return row
@@ -671,9 +676,10 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
         parsed = parse_payload(action, payload)
         preview = await ACTION_TYPES[action].preview(db, hh, parsed)
 
-        # Salary figures that already match need no proposal
-        if dtype in SALARY_TYPES and all(not it.get("changes") for it in preview["items"]):
-            await _set(db, row, status="no_changes", summary=built["summary"] + " — figures already up to date")
+        # Updates whose values already match need no proposal
+        if action == "document.intake" and all(
+                it["action_type"] in UPDATE_TYPES and not it.get("changes") for it in preview["items"]):
+            await _set(db, row, status="no_changes", summary=built["summary"] + " — already up to date in the app")
             return row
 
         # A re-run replaces the earlier run's still-pending proposal for the same document
@@ -729,3 +735,4 @@ def run_intake_task(self, intake_id: str) -> None:
 
 # W-2 and 1099 handlers register into SUPPORTED / EXTRACTORS / BUILDERS
 from app.services import intake_tax  # noqa: E402,F401
+from app.services import intake_leases  # noqa: E402,F401

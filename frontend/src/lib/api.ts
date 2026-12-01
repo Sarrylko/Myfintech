@@ -2407,6 +2407,7 @@ export interface FinancialDocument {
   id: string;
   household_id: string;
   owner_user_id: string | null;
+  insurance_policy_id?: string | null;
   document_type: string;
   category: string;
   reference_year: number | null;
@@ -2416,6 +2417,10 @@ export interface FinancialDocument {
   content_type: string;
   description: string | null;
   uploaded_at: string;
+}
+
+export async function listPolicyDocuments(policyId: string): Promise<FinancialDocument[]> {
+  return apiFetch<FinancialDocument[]>(`/api/v1/financial-documents?insurance_policy_id=${policyId}`, {});
 }
 
 export async function listFinancialDocuments(
@@ -2437,6 +2442,7 @@ export async function uploadFinancialDocument(
     reference_year?: number | null;
     owner_user_id?: string | null;
     description?: string | null;
+    insurance_policy_id?: string | null;
   }
 ): Promise<FinancialDocument> {
   const formData = new FormData();
@@ -2446,6 +2452,7 @@ export async function uploadFinancialDocument(
   if (meta.reference_year != null) formData.append("reference_year", String(meta.reference_year));
   if (meta.owner_user_id) formData.append("owner_user_id", meta.owner_user_id);
   if (meta.description) formData.append("description", meta.description);
+  if (meta.insurance_policy_id) formData.append("insurance_policy_id", meta.insurance_policy_id);
   const res = await fetch("/api/v1/financial-documents", {
     method: "POST",
     credentials: "include",

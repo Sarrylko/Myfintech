@@ -1,6 +1,7 @@
 "use client";
 
 import CountryGate from "@/components/CountryGate";
+import PolicyDocuments from "@/components/insurance/PolicyDocuments";
 import { useEffect, useState } from "react";
 import { useCurrency } from "@/lib/currency";
 import {
@@ -808,6 +809,8 @@ export default function InsurancePage() {
                 >
                   ✏️ Edit Policy
                 </button>
+
+                <PolicyDocuments policyId={selectedDetail.id} policyType={selectedDetail.policy_type} />
 
                 {/* Beneficiaries (life only) */}
                 {LIFE_TYPES.includes(selectedDetail.policy_type as PolicyType) && (

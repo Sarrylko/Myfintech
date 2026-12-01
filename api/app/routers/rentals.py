@@ -1,5 +1,6 @@
 import csv
 import io
+import logging
 import uuid
 from decimal import Decimal, InvalidOperation
 from pathlib import Path as FilePath
@@ -15,6 +16,8 @@ from app.core.deps import get_current_user
 from app.models.property import Property
 from app.models.rental import Lease, LeaseDocument, Payment, RentCharge, Tenant, Unit
 from app.models.user import User
+from app.services.document_intake import intake_type
+from app.services.document_intake import queue as queue_intake
 from app.schemas.rental import (
     LeaseCreate,
     LeaseDocumentResponse,
@@ -391,6 +394,11 @@ async def upload_lease_document(
     db.add(doc)
     await db.flush()
     await db.refresh(doc)
+    if intake_type("lease", doc.category, doc):
+        try:
+            await queue_intake(db, user.household_id, "lease", doc.id)
+        except Exception as exc:  # the upload still succeeds; intake can be run from the button
+            logging.getLogger(__name__).warning("Couldn't start document intake for %s: %s", doc.id, exc)
     return doc
 
 

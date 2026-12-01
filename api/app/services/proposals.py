@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Category, Transaction
+from app.models.insurance import InsurancePolicy
 from app.models.property import Property
 from app.models.property_details import MaintenanceExpense
 from app.models.rental import Lease, Payment, Tenant, Unit
@@ -350,9 +351,243 @@ async def _salary_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, a
     return {"restored": 1}
 
 
+# ─── lease.update ────────────────────────────────────────────────────────────
+
+LEASE_FIELDS = ("monthly_rent", "deposit", "lease_start", "lease_end", "move_in_date", "status")
+
+
+class UpdateLease(BaseModel):
+    lease_id: uuid.UUID
+    monthly_rent: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=2)
+    deposit: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    lease_start: date | None = None
+    lease_end: date | None = None
+    move_in_date: date | None = None
+    status: Literal["active", "ended"] | None = None
+
+
+def _lease_snapshot(lz: Lease) -> dict:
+    return {f: (str(getattr(lz, f)) if getattr(lz, f) is not None else None) for f in LEASE_FIELDS}
+
+
+def _lease_changes(lz: Lease, p: UpdateLease) -> dict[str, Any]:
+    now = _lease_snapshot(lz)
+    return {f: v for f in LEASE_FIELDS if (v := getattr(p, f)) is not None and now[f] != str(v)}
+
+
+async def _lease_update_preview(db: AsyncSession, hh: uuid.UUID, p: UpdateLease) -> dict:
+    lz, prop, tenant = await _lease(db, hh, p.lease_id)
+    now = _lease_snapshot(lz)
+    changes = [{"field": f, "from": now[f], "to": str(v)} for f, v in _lease_changes(lz, p).items()]
+    return {
+        "summary": f"Update {tenant.name if tenant else 'the'} lease at {prop.address} ({len(changes)} change(s))",
+        "changes": changes,
+        "warnings": [] if changes else ["Nothing differs from the lease in the app."],
+    }
+
+
+async def _lease_update_apply(db: AsyncSession, hh: uuid.UUID, p: UpdateLease) -> tuple[dict, dict]:
+    lz, _, _ = await _lease(db, hh, p.lease_id)
+    before = _lease_snapshot(lz)
+    for f, v in _lease_changes(lz, p).items():
+        setattr(lz, f, v)
+    await db.flush()
+    return before, {"lease_id": str(lz.id), **_lease_snapshot(lz)}
+
+
+async def _lease_update_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
+    lz, _, _ = await _lease(db, hh, uuid.UUID(after["lease_id"]))
+    now = _lease_snapshot(lz)
+    if any(now[f] != after[f] for f in LEASE_FIELDS):
+        raise ProposalError("This lease was edited after the proposal was applied; revert it by hand.")
+    for f in LEASE_FIELDS:
+        raw = (before or {}).get(f)
+        if f in ("monthly_rent", "deposit"):
+            val = Decimal(raw) if raw is not None else None
+        elif f == "status":
+            val = raw or "active"
+        else:
+            val = date.fromisoformat(raw) if raw else None
+        if f == "monthly_rent" and val is None:
+            continue
+        setattr(lz, f, val)
+    await db.flush()
+    return {"restored": 1}
+
+
+# ─── lease.create ────────────────────────────────────────────────────────────
+
+class CreateLease(BaseModel):
+    unit_id: uuid.UUID
+    tenant_id: uuid.UUID | None = Field(default=None, description="An existing tenant; or give tenant_name")
+    tenant_name: str | None = Field(default=None, max_length=255)
+    tenant_email: str | None = Field(default=None, max_length=320)
+    tenant_phone: str | None = Field(default=None, max_length=50)
+    lease_start: date
+    lease_end: date | None = None
+    move_in_date: date | None = None
+    monthly_rent: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    deposit: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    notes: str | None = None
+
+    @field_validator("tenant_name")
+    @classmethod
+    def _strip(cls, v: str | None) -> str | None:
+        return v.strip() if v and v.strip() else None
+
+
+async def _unit(db: AsyncSession, hh: uuid.UUID, unit_id: uuid.UUID) -> tuple[Unit, Property]:
+    row = (await db.execute(select(Unit, Property).join(Property, Property.id == Unit.property_id)
+                            .where(Unit.id == unit_id, Property.household_id == hh))).first()
+    if row is None:
+        raise ProposalError(f"Unit {unit_id} not found in this household")
+    return row[0], row[1]
+
+
+async def _lease_tenant(db: AsyncSession, hh: uuid.UUID, p: CreateLease) -> Tenant | None:
+    if p.tenant_id is None:
+        if not p.tenant_name:
+            raise ProposalError("Give tenant_id or tenant_name")
+        return None
+    t = (await db.execute(select(Tenant).where(Tenant.id == p.tenant_id, Tenant.household_id == hh))).scalar_one_or_none()
+    if t is None:
+        raise ProposalError(f"Tenant {p.tenant_id} not found in this household")
+    return t
+
+
+async def _lease_create_preview(db: AsyncSession, hh: uuid.UUID, p: CreateLease) -> dict:
+    unit, prop = await _unit(db, hh, p.unit_id)
+    tenant = await _lease_tenant(db, hh, p)
+    name = tenant.name if tenant else f"{p.tenant_name} (new tenant)"
+    overlap = (await db.execute(select(Lease).where(
+        Lease.unit_id == unit.id, Lease.lease_start <= (p.lease_end or date.max),
+        (Lease.lease_end.is_(None)) | (Lease.lease_end >= p.lease_start)))).scalars().all()
+    warnings = [f"Overlaps an existing lease ({o.lease_start} to {o.lease_end or 'open'}, {_money(o.monthly_rent)}/mo)"
+                for o in overlap]
+    if p.lease_end and p.lease_end <= p.lease_start:
+        warnings.append("The end date is before the start date.")
+    return {
+        "summary": f"New lease at {prop.address} ({unit.unit_label}) for {name}: {_money(p.monthly_rent)}/mo, "
+                   f"{p.lease_start} to {p.lease_end or 'open-ended'}",
+        "changes": [{"field": f, "from": None, "to": str(v)} for f, v in (
+            ("tenant", name), ("monthly_rent", p.monthly_rent), ("deposit", p.deposit),
+            ("lease_start", p.lease_start), ("lease_end", p.lease_end), ("move_in_date", p.move_in_date)) if v is not None],
+        "warnings": warnings,
+    }
+
+
+async def _lease_create_apply(db: AsyncSession, hh: uuid.UUID, p: CreateLease) -> tuple[None, dict]:
+    unit, _ = await _unit(db, hh, p.unit_id)
+    tenant = await _lease_tenant(db, hh, p)
+    created_tenant = tenant is None
+    if tenant is None:
+        tenant = Tenant(household_id=hh, name=p.tenant_name, email=p.tenant_email, phone=p.tenant_phone)
+        db.add(tenant)
+        await db.flush()
+    lz = Lease(unit_id=unit.id, tenant_id=tenant.id, lease_start=p.lease_start, lease_end=p.lease_end,
+               move_in_date=p.move_in_date, monthly_rent=p.monthly_rent, deposit=p.deposit, status="active",
+               notes=p.notes)
+    db.add(lz)
+    await db.flush()
+    return None, {"lease_id": str(lz.id), "tenant_id": str(tenant.id), "created_tenant": created_tenant}
+
+
+async def _lease_create_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
+    lz, _, _ = await _lease(db, hh, uuid.UUID(after["lease_id"]))
+    paid = (await db.execute(select(Payment.id).where(Payment.lease_id == lz.id).limit(1))).scalar_one_or_none()
+    if paid:
+        raise ProposalError("Payments are already recorded on this lease; remove them first or end the lease instead.")
+    await db.delete(lz)
+    await db.flush()
+    removed_tenant = 0
+    if after.get("created_tenant"):
+        others = (await db.execute(select(Lease.id).where(Lease.tenant_id == uuid.UUID(after["tenant_id"])).limit(1))
+                  ).scalar_one_or_none()
+        if others is None:
+            t = (await db.execute(select(Tenant).where(Tenant.id == uuid.UUID(after["tenant_id"]),
+                                                       Tenant.household_id == hh))).scalar_one_or_none()
+            if t:
+                await db.delete(t)
+                removed_tenant = 1
+        await db.flush()
+    return {"deleted_lease": 1, "deleted_tenant": removed_tenant}
+
+
+# ─── insurance.policy.update ─────────────────────────────────────────────────
+
+POLICY_FIELDS = ("premium_amount", "premium_frequency", "coverage_amount", "deductible", "start_date",
+                 "renewal_date", "policy_number")
+
+
+class UpdatePolicy(BaseModel):
+    policy_id: uuid.UUID
+    premium_amount: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    premium_frequency: Literal["monthly", "quarterly", "semi_annual", "annual", "one_time"] | None = None
+    coverage_amount: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    deductible: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    start_date: date | None = None
+    renewal_date: date | None = None
+    policy_number: str | None = Field(default=None, max_length=100)
+
+
+async def _policy(db: AsyncSession, hh: uuid.UUID, policy_id: uuid.UUID) -> InsurancePolicy:
+    pol = (await db.execute(select(InsurancePolicy).where(InsurancePolicy.id == policy_id,
+                                                          InsurancePolicy.household_id == hh))).scalar_one_or_none()
+    if pol is None:
+        raise ProposalError(f"Insurance policy {policy_id} not found in this household")
+    return pol
+
+
+def _policy_snapshot(pol: InsurancePolicy) -> dict:
+    return {f: (str(getattr(pol, f)) if getattr(pol, f) is not None else None) for f in POLICY_FIELDS}
+
+
+def _policy_changes(pol: InsurancePolicy, p: UpdatePolicy) -> dict[str, Any]:
+    now = _policy_snapshot(pol)
+    return {f: v for f in POLICY_FIELDS if (v := getattr(p, f)) is not None and now[f] != str(v)}
+
+
+async def _policy_preview(db: AsyncSession, hh: uuid.UUID, p: UpdatePolicy) -> dict:
+    pol = await _policy(db, hh, p.policy_id)
+    now = _policy_snapshot(pol)
+    changes = [{"field": f, "from": now[f], "to": str(v)} for f, v in _policy_changes(pol, p).items()]
+    return {"summary": f"Update the {pol.provider} {pol.policy_type.replace('_', ' ')} policy ({len(changes)} change(s))",
+            "changes": changes, "warnings": [] if changes else ["Nothing differs from the policy in the app."]}
+
+
+async def _policy_apply(db: AsyncSession, hh: uuid.UUID, p: UpdatePolicy) -> tuple[dict, dict]:
+    pol = await _policy(db, hh, p.policy_id)
+    before = _policy_snapshot(pol)
+    for f, v in _policy_changes(pol, p).items():
+        setattr(pol, f, v)
+    await db.flush()
+    return before, {"policy_id": str(pol.id), **_policy_snapshot(pol)}
+
+
+async def _policy_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
+    pol = await _policy(db, hh, uuid.UUID(after["policy_id"]))
+    now = _policy_snapshot(pol)
+    if any(now[f] != after[f] for f in POLICY_FIELDS):
+        raise ProposalError("This policy was edited after the proposal was applied; revert it by hand.")
+    for f in POLICY_FIELDS:
+        raw = (before or {}).get(f)
+        if f in ("premium_amount", "coverage_amount", "deductible"):
+            val = Decimal(raw) if raw is not None else None
+        elif f in ("start_date", "renewal_date"):
+            val = date.fromisoformat(raw) if raw else None
+        elif f == "premium_frequency":
+            val = raw or "monthly"
+        else:
+            val = raw
+        setattr(pol, f, val)
+    await db.flush()
+    return {"restored": 1}
+
+
 # ─── document.intake (several changes read from one document) ────────────────
 
-BUNDLEABLE = ("salary.withholding.upsert", "lease.payment.add", "property.expense.add")
+BUNDLEABLE = ("salary.withholding.upsert", "lease.payment.add", "property.expense.add", "lease.update",
+              "lease.create", "insurance.policy.update")
 
 
 class IntakeItem(BaseModel):
@@ -459,6 +694,15 @@ ACTION_TYPES: dict[str, ActionType] = {
     "salary.withholding.upsert": ActionType(
         UpsertSalaryWithholding, "Create or update a person's full-year W-2 figures",
         _salary_preview, _salary_apply, _salary_revert),
+    "lease.update": ActionType(
+        UpdateLease, "Change a lease's rent, deposit, dates or status",
+        _lease_update_preview, _lease_update_apply, _lease_update_revert),
+    "lease.create": ActionType(
+        CreateLease, "Add a lease on a unit (and the tenant, if new)",
+        _lease_create_preview, _lease_create_apply, _lease_create_revert),
+    "insurance.policy.update": ActionType(
+        UpdatePolicy, "Change an insurance policy's premium, coverage, deductible, dates or number",
+        _policy_preview, _policy_apply, _policy_revert),
     "document.intake": ActionType(
         DocumentIntakeBundle, "Several changes read from one document, approved and undone together",
         _bundle_preview, _bundle_apply, _bundle_revert),

@@ -40,6 +40,9 @@ const ACTION_LABEL: Record<string, string> = {
   "salary.withholding.upsert": "Update W-2 figures",
   "document.intake": "From a document",
   "document.crosscheck": "Tax form check",
+  "lease.update": "Update lease",
+  "lease.create": "New lease",
+  "insurance.policy.update": "Update insurance policy",
 };
 
 type Finding = { label: string; document_value: string | null; app_value: string | null; difference: string | null; note: string | null };

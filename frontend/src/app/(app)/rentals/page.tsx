@@ -49,6 +49,7 @@ import {
   PortfolioReport,
   ExpenseBreakdown,
 } from "@/lib/api";
+import { DocumentIntakeControl, useDocumentIntakes } from "@/components/DocumentIntakeStatus";
 import dynamic from "next/dynamic";
 
 const RentalExpenseChart = dynamic(() => import("@/components/rentals/RentalExpenseChart"), { ssr: false });
@@ -860,6 +861,9 @@ function UnitsLeasesTab({
 
 // ─── Lease Documents Panel ─────────────────────────────────────────────────
 
+// Lease documents the intake agent reads (it proposes corrections or a renewal)
+const LEASE_INTAKE_CATEGORIES = ["signed_lease", "addendum"];
+
 const LEASE_DOC_CATEGORIES = [
   { value: "signed_lease", label: "Signed Lease" },
   { value: "addendum", label: "Addendum" },
@@ -893,6 +897,7 @@ function LeaseDocumentsPanel({
   const [downloading, setDownloading] = useState<string | null>(null);
   const [deletingDoc, setDeletingDoc] = useState<string | null>(null);
   const [err, setErr] = useState("");
+  const intakes = useDocumentIntakes("lease");
 
   async function handleUpload() {
     if (!selectedFile) return;
@@ -901,6 +906,7 @@ function LeaseDocumentsPanel({
     try {
       const doc = await uploadLeaseDocument(leaseId, selectedFile, category || null, null);
       onUpdate([doc, ...docs]);
+      if (LEASE_INTAKE_CATEGORIES.includes(doc.category ?? "")) setTimeout(intakes.reload, 1500);
       setSelectedFile(null);
       setCategory("");
     } catch (e) {
@@ -985,6 +991,9 @@ function LeaseDocumentsPanel({
                   <span className="text-xs text-gray-400">
                     {new Date(doc.uploaded_at).toLocaleDateString(locale)}
                   </span>
+                  {LEASE_INTAKE_CATEGORIES.includes(doc.category ?? "") && (
+                    <DocumentIntakeControl intake={intakes.byDoc[doc.id]} onRun={() => intakes.run(doc.id)} />
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">

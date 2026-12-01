@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.models.financial_document import FinancialDocument
+from app.models.insurance import InsurancePolicy
 from app.models.user import User
 from app.schemas.financial_document import FinancialDocumentResponse
 from app.services.document_intake import intake_type
@@ -74,6 +75,7 @@ def _validate_upload(filename: str) -> str:
 async def list_financial_documents(
     year: int | None = None,
     document_type: str | None = None,
+    insurance_policy_id: uuid.UUID | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -86,6 +88,8 @@ async def list_financial_documents(
         query = query.where(FinancialDocument.reference_year == year)
     if document_type is not None:
         query = query.where(FinancialDocument.document_type == document_type)
+    if insurance_policy_id is not None:
+        query = query.where(FinancialDocument.insurance_policy_id == insurance_policy_id)
     result = await db.execute(query)
     return result.scalars().all()
 
@@ -100,9 +104,16 @@ async def upload_financial_document(
     reference_year: int | None = Form(None),
     owner_user_id: uuid.UUID | None = Form(None),
     description: str | None = Form(None),
+    insurance_policy_id: uuid.UUID | None = Form(None),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if insurance_policy_id:
+        found = (await db.execute(select(InsurancePolicy.id).where(
+            InsurancePolicy.id == insurance_policy_id, InsurancePolicy.household_id == user.household_id
+        ))).scalar_one_or_none()
+        if not found:
+            raise HTTPException(status_code=400, detail="Invalid insurance policy")
     if owner_user_id:
         owner_result = await db.execute(
             select(User).where(
@@ -141,6 +152,7 @@ async def upload_financial_document(
     doc = FinancialDocument(
         household_id=user.household_id,
         owner_user_id=owner_user_id,
+        insurance_policy_id=insurance_policy_id,
         document_type=document_type,
         category=category,
         reference_year=reference_year,
@@ -155,7 +167,7 @@ async def upload_financial_document(
     await db.flush()
     await db.refresh(doc)
     asyncio.create_task(_trigger_doc_ingest())
-    if intake_type("financial", doc.category):
+    if intake_type("financial", doc.category, doc):
         try:
             await queue_intake(db, user.household_id, "financial", doc.id)
         except Exception as exc:  # the upload still succeeds; intake can be run from the button

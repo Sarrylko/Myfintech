@@ -156,7 +156,7 @@ async def upload_document(
     await db.flush()
     await db.refresh(doc)
     asyncio.create_task(_trigger_doc_ingest())
-    if intake_type("property", doc.category):
+    if intake_type("property", doc.category, doc):
         try:
             await queue_intake(db, user.household_id, "property", doc.id)
         except Exception as exc:  # the upload still succeeds; intake can be run from the button

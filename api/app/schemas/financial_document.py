@@ -27,6 +27,7 @@ class FinancialDocumentResponse(BaseModel):
     id: uuid.UUID
     household_id: uuid.UUID
     owner_user_id: uuid.UUID | None
+    insurance_policy_id: uuid.UUID | None = None
     document_type: str
     category: str
     reference_year: int | None
