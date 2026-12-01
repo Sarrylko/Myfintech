@@ -14,7 +14,7 @@ Handlers only flush; the caller commits or rolls back.
 
 import uuid
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Awaitable, Callable, Literal
 
@@ -23,6 +23,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Category, Transaction
+from app.models.fact import HouseholdFact
+from app.services.facts import AGENTS as FACT_AGENTS, MAX_FACTS as FACT_LIMIT, TOPICS as FACT_TOPICS
+from app.services.facts import snapshot as fact_snapshot
 from app.models.insurance import InsurancePolicy
 from app.models.rule import CategorizationRule
 from app.services.taxonomy import is_uncategorized, label_for
@@ -923,6 +926,126 @@ async def _merchant_preview(db: AsyncSession, hh: uuid.UUID, p: MerchantFix) -> 
 
 # ─── Registry ────────────────────────────────────────────────────────────────
 
+# ─── fact.create / fact.update (household facts every agent follows) ─────────
+
+class CreateFact(BaseModel):
+    text: str = Field(min_length=3, max_length=1000, description="The rule or decision, in one or two sentences")
+    topic: Literal[FACT_TOPICS] = "general"  # type: ignore[valid-type]
+    property_id: uuid.UUID | None = Field(default=None, description="Only for this property")
+    agents: list[Literal[FACT_AGENTS]] = Field(default_factory=list,  # type: ignore[valid-type]
+                                               description="Only these built-in agents; empty = all")
+
+
+class UpdateFact(BaseModel):
+    fact_id: uuid.UUID
+    text: str | None = Field(default=None, min_length=3, max_length=1000)
+    topic: Literal[FACT_TOPICS] | None = None  # type: ignore[valid-type]
+    property_id: uuid.UUID | None = None
+    clear_property: bool = Field(default=False, description="Make the fact household-wide")
+    agents: list[Literal[FACT_AGENTS]] | None = None  # type: ignore[valid-type]
+    status: Literal["active", "archived"] | None = None
+
+
+async def _fact(db: AsyncSession, hh: uuid.UUID, fact_id: uuid.UUID) -> HouseholdFact:
+    f = (await db.execute(select(HouseholdFact).where(HouseholdFact.id == fact_id,
+                                                      HouseholdFact.household_id == hh))).scalar_one_or_none()
+    if f is None:
+        raise ProposalError("Fact not found")
+    return f
+
+
+async def _fact_where(db: AsyncSession, hh: uuid.UUID, property_id: uuid.UUID | None) -> str:
+    return f" (for {(await _property(db, hh, property_id)).address})" if property_id else ""
+
+
+async def _fact_create_preview(db: AsyncSession, hh: uuid.UUID, p: CreateFact) -> dict:
+    where = await _fact_where(db, hh, p.property_id)
+    same = (await db.execute(select(HouseholdFact).where(
+        HouseholdFact.household_id == hh, HouseholdFact.status == "active",
+        func.lower(func.trim(HouseholdFact.text)) == p.text.strip().lower()))).scalars().first()
+    count = (await db.execute(select(func.count()).select_from(HouseholdFact).where(
+        HouseholdFact.household_id == hh))).scalar_one()
+    if count >= FACT_LIMIT:
+        raise ProposalError(f"The household already has {count} facts (limit {FACT_LIMIT}); archive some first")
+    who = ", ".join(p.agents) if p.agents else "all agents"
+    return {"summary": f"New household fact{where} [{p.topic}, {who}]: {p.text.strip()}",
+            "warnings": ["The same fact already exists."] if same else []}
+
+
+async def _fact_create_apply(db: AsyncSession, hh: uuid.UUID, p: CreateFact) -> tuple[None, dict]:
+    if p.property_id:
+        await _property(db, hh, p.property_id)
+    f = HouseholdFact(household_id=hh, text=p.text.strip(), topic=p.topic, property_id=p.property_id,
+                      agents=list(p.agents) or None, status="active", source="Approved proposal")
+    db.add(f)
+    await db.flush()
+    return None, {"fact_id": str(f.id), **fact_snapshot(f)}
+
+
+async def _fact_create_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
+    f = (await db.execute(select(HouseholdFact).where(HouseholdFact.id == uuid.UUID(after["fact_id"]),
+                                                      HouseholdFact.household_id == hh))).scalar_one_or_none()
+    if f is None:
+        return {"deleted": 0, "note": "the fact was already removed"}
+    if fact_snapshot(f) != {k: v for k, v in after.items() if k != "fact_id"}:
+        raise ProposalError("The fact was edited after it was added; archive it on the Facts tab instead.")
+    await db.delete(f)
+    await db.flush()
+    return {"deleted": 1}
+
+
+def _fact_changes(f: HouseholdFact, p: UpdateFact) -> dict:
+    out: dict = {}
+    if p.text is not None and p.text.strip() != f.text:
+        out["text"] = p.text.strip()
+    if p.topic is not None and p.topic != f.topic:
+        out["topic"] = p.topic
+    if p.clear_property and f.property_id is not None:
+        out["property_id"] = None
+    elif p.property_id is not None and p.property_id != f.property_id:
+        out["property_id"] = p.property_id
+    if p.agents is not None and sorted(p.agents) != sorted(f.agents or []):
+        out["agents"] = sorted(p.agents) or None
+    if p.status is not None and p.status != f.status:
+        out["status"] = p.status
+    return out
+
+
+async def _fact_update_preview(db: AsyncSession, hh: uuid.UUID, p: UpdateFact) -> dict:
+    f = await _fact(db, hh, p.fact_id)
+    changes = _fact_changes(f, p)
+    if "property_id" in changes and changes["property_id"]:
+        await _property(db, hh, changes["property_id"])
+    rows = [{"field": k, "from": str(getattr(f, k)) if getattr(f, k) is not None else None,
+             "to": str(v) if v is not None else None} for k, v in changes.items()]
+    verb = "Archive" if changes.get("status") == "archived" else "Change"
+    return {"summary": f"{verb} the household fact: {f.text[:120]}", "changes": rows,
+            "warnings": [] if changes else ["Nothing would change."]}
+
+
+async def _fact_update_apply(db: AsyncSession, hh: uuid.UUID, p: UpdateFact) -> tuple[dict, dict]:
+    f = await _fact(db, hh, p.fact_id)
+    before = fact_snapshot(f)
+    for k, v in _fact_changes(f, p).items():
+        setattr(f, k, v)
+    f.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    return before, {"fact_id": str(f.id), **fact_snapshot(f)}
+
+
+async def _fact_update_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
+    f = await _fact(db, hh, uuid.UUID(after["fact_id"]))
+    if fact_snapshot(f) != {k: v for k, v in after.items() if k != "fact_id"}:
+        raise ProposalError("The fact was edited again after this change; change it on the Facts tab instead.")
+    b = before or {}
+    f.text, f.topic, f.status = b["text"], b["topic"], b["status"]
+    f.property_id = uuid.UUID(b["property_id"]) if b.get("property_id") else None
+    f.agents = b.get("agents") or None
+    f.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    return {"restored": 1}
+
+
 @dataclass(frozen=True)
 class ActionType:
     payload: type[BaseModel]
@@ -979,6 +1102,13 @@ ACTION_TYPES: dict[str, ActionType] = {
     "merchant.categorize": ActionType(
         MerchantFix, "Categorize one merchant's transactions and add a rule, together",
         _merchant_preview, _bundle_apply, _bundle_revert),
+    "fact.create": ActionType(
+        CreateFact, "Add a household fact: a rule or decision every agent follows (optionally for one "
+                    "property or some agents)",
+        _fact_create_preview, _fact_create_apply, _fact_create_revert),
+    "fact.update": ActionType(
+        UpdateFact, "Change or archive a household fact",
+        _fact_update_preview, _fact_update_apply, _fact_update_revert),
     "reconciliation.report": ActionType(
         ReconciliationReport, "Statement payouts, rent and fees that don't reconcile, for a person to review "
                               "(changes nothing)",

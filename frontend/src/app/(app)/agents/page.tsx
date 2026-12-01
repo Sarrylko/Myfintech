@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import DataHealth from "@/components/DataHealth";
 import AgentKillSwitch from "@/components/AgentKillSwitch";
+import HouseholdFacts from "@/components/HouseholdFacts";
 import {
   AgentAction,
   AgentKey,
@@ -33,7 +34,7 @@ import {
   revokeAgentKey,
 } from "@/lib/api";
 
-type Tab = "approvals" | "health" | "events" | "keys" | "activity";
+type Tab = "approvals" | "health" | "facts" | "events" | "keys" | "activity";
 
 const STATUS_VARIANT: Record<AgentProposalStatus, "warning" | "success" | "neutral" | "error" | "info"> = {
   pending: "warning",
@@ -1096,6 +1097,7 @@ export default function AgentsPage() {
   const tabs: { id: Tab; label: string }[] = [
     { id: "approvals", label: pending ? `Approvals (${pending})` : "Approvals" },
     { id: "health", label: "Data health" },
+    { id: "facts", label: "Facts" },
     { id: "events", label: "Events" },
     { id: "keys", label: "Agent keys" },
     { id: "activity", label: "Activity" },
@@ -1125,6 +1127,7 @@ export default function AgentsPage() {
       </div>
       {tab === "approvals" && <ApprovalsTab onCount={setPending} />}
       {tab === "health" && <DataHealth />}
+      {tab === "facts" && <HouseholdFacts />}
       {tab === "events" && <EventsTab />}
       {tab === "keys" && <KeysTab />}
       {tab === "activity" && <ActivityTab />}

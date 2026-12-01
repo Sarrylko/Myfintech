@@ -395,6 +395,15 @@ async def list_events(ctx: Context, status: str | None = None, limit: int = 50) 
 
 
 @mcp.tool(annotations=READ)
+async def list_facts(ctx: Context, include_archived: bool = False) -> Any:
+    """Household facts: rules and decisions the household has made that every agent must follow
+    (e.g. how rent is recorded, which income counts as salary, approval rules for a property's
+    manager). Read these before proposing changes. A fact may apply to one property or only some
+    agents."""
+    return _fit(await _api(ctx, "GET", "/facts", params={"status": "all" if include_archived else "active"}))
+
+
+@mcp.tool(annotations=READ)
 async def get_ai_status(ctx: Context) -> Any:
     """Whether the local model (GPU PC) and the document search index are online."""
     return await _api(ctx, "GET", "/ai/status")
@@ -413,6 +422,25 @@ async def _propose(ctx: Context, action_type: str, title: str, rationale: str, p
                    body={"action_type": action_type, "title": title, "rationale": rationale, "payload": payload})
     return {"proposal_id": p["id"], "status": p["status"], "preview": p["preview"],
             "next": "Waiting for a person to approve it in the app (the AI Agents page)."}
+
+
+@mcp.tool(annotations=PROPOSE)
+async def propose_fact(ctx: Context, text: str, rationale: str, topic: str | None = None,
+                       property_id: str | None = None, agents: list[str] | None = None,
+                       fact_id: str | None = None, archive: bool = False) -> Any:
+    """Propose a new household fact (a rule or decision every agent should follow), or, with
+    fact_id from list_facts, a change to one (archive=true retires it). topic: general, rentals,
+    tax, income, categories or insurance (default general). agents: names of the built-in agents it applies to
+    (empty = all). Only propose facts the household has actually decided or confirmed; a person
+    approves each one."""
+    if fact_id:
+        payload = {"fact_id": fact_id, "text": text or None, "topic": topic, "agents": agents,
+                   "property_id": property_id, "status": "archived" if archive else None}
+        title = ("Archive" if archive else "Change") + " a household fact"
+        return await _propose(ctx, "fact.update", title, rationale, {k: v for k, v in payload.items() if v is not None})
+    payload = {"text": text, "topic": topic or "general", "property_id": property_id, "agents": agents or []}
+    return await _propose(ctx, "fact.create", f"New household fact: {text[:150]}", rationale,
+                          {k: v for k, v in payload.items() if v is not None})
 
 
 @mcp.tool(annotations=PROPOSE)

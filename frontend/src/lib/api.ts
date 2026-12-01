@@ -3801,3 +3801,54 @@ export interface AgentEvent {
 export async function listAgentEvents(limit = 100): Promise<AgentEvent[]> {
   return apiFetch<AgentEvent[]>(`/api/v1/agent/events?limit=${limit}`);
 }
+
+// ─── Household facts (rules every agent follows) ─────────────────────────────
+
+export interface HouseholdFact {
+  id: string;
+  text: string;
+  topic: string;
+  property_id: string | null;
+  property: string | null;
+  agents: string[];
+  check_kind: string | null;
+  status: "active" | "archived";
+  source: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface FactOptions {
+  topics: string[];
+  agents: string[];
+  checks: Record<string, string>;
+}
+
+export interface FactInput {
+  text?: string;
+  topic?: string;
+  property_id?: string | null;
+  clear_property?: boolean;
+  agents?: string[];
+  status?: "active" | "archived";
+}
+
+export async function listFacts(): Promise<HouseholdFact[]> {
+  return apiFetch<HouseholdFact[]>("/api/v1/facts?status=all");
+}
+
+export async function getFactOptions(): Promise<FactOptions> {
+  return apiFetch<FactOptions>("/api/v1/facts/options");
+}
+
+export async function createFact(body: FactInput): Promise<HouseholdFact> {
+  return apiFetch<HouseholdFact>("/api/v1/facts", { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function updateFact(id: string, body: FactInput): Promise<HouseholdFact> {
+  return apiFetch<HouseholdFact>(`/api/v1/facts/${id}`, { method: "PUT", body: JSON.stringify(body) });
+}
+
+export async function deleteFact(id: string): Promise<void> {
+  return apiFetch<void>(`/api/v1/facts/${id}`, { method: "DELETE" });
+}

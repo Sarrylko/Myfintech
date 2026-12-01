@@ -35,6 +35,11 @@ class _Req:
     # Running agents and suggesting fixes is for people
     ("POST", "/api/v1/reconciliation/run", ["read", "propose"], False),
     ("POST", "/api/v1/document-intake/run", ["read", "propose"], False),
+    # Household facts: agents read them and propose changes; only people write them
+    ("GET", "/api/v1/facts", ["read"], True),
+    ("POST", "/api/v1/facts", ["read", "propose"], False),
+    ("PUT", "/api/v1/facts/x", ["read", "propose"], False),
+    ("DELETE", "/api/v1/facts/x", ["read", "propose"], False),
 ])
 def test_access_policy(method, path, scopes, allowed):
     assert (access_error(method, path, scopes) is None) == allowed
