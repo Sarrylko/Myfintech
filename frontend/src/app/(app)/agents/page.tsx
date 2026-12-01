@@ -1,0 +1,547 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { Card } from "@/components/ui/Card";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import {
+  AgentAction,
+  AgentKey,
+  AgentKeyCreated,
+  AgentProposal,
+  AgentProposalStatus,
+  approveAgentProposal,
+  createAgentKey,
+  listAgentActions,
+  listAgentKeys,
+  listAgentProposals,
+  rejectAgentProposal,
+  revertAgentProposal,
+  revokeAgentKey,
+} from "@/lib/api";
+
+type Tab = "approvals" | "keys" | "activity";
+
+const STATUS_VARIANT: Record<AgentProposalStatus, "warning" | "success" | "neutral" | "error" | "info"> = {
+  pending: "warning",
+  applied: "success",
+  rejected: "neutral",
+  failed: "error",
+  reverted: "info",
+};
+
+const ACTION_LABEL: Record<string, string> = {
+  "transaction.categorize": "Categorize transactions",
+  "property.expense.add": "Add property expense",
+  "lease.payment.add": "Record rent payment",
+  "salary.withholding.upsert": "Update W-2 figures",
+};
+
+function when(ts: string | null): string {
+  if (!ts) return "—";
+  return new Date(ts).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+// ─── Approvals ───────────────────────────────────────────────────────────────
+
+function PreviewDetails({ p }: { p: AgentProposal }) {
+  const preview = p.preview ?? {};
+  const txns = Array.isArray(preview.transactions)
+    ? (preview.transactions as { id: string; date: string; name: string; amount: string; current_category: string | null }[])
+    : null;
+  const changes = Array.isArray(preview.changes)
+    ? (preview.changes as { field: string; from: string | null; to: string | null }[])
+    : null;
+
+  return (
+    <div className="space-y-3">
+      {preview.summary && <p className="text-sm font-medium text-content-primary">{preview.summary}</p>}
+      {preview.warnings && preview.warnings.length > 0 && (
+        <ul className="text-sm text-orange-700 dark:text-orange-400 space-y-1">
+          {preview.warnings.map((w, i) => (
+            <li key={i}>⚠ {w}</li>
+          ))}
+        </ul>
+      )}
+      {txns && (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="text-content-muted">
+              <tr>
+                <th className="text-left py-1 pr-3 font-medium">Date</th>
+                <th className="text-left py-1 pr-3 font-medium">Transaction</th>
+                <th className="text-right py-1 pr-3 font-medium">Amount</th>
+                <th className="text-left py-1 font-medium">Current category</th>
+              </tr>
+            </thead>
+            <tbody>
+              {txns.slice(0, 50).map((t) => (
+                <tr key={t.id} className="border-t border-border-subtle">
+                  <td className="py-1 pr-3 whitespace-nowrap">{t.date}</td>
+                  <td className="py-1 pr-3">{t.name}</td>
+                  <td className="py-1 pr-3 text-right tabular-nums">{t.amount}</td>
+                  <td className="py-1">{t.current_category ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {txns.length > 50 && <p className="text-xs text-content-muted mt-1">…and {txns.length - 50} more</p>}
+        </div>
+      )}
+      {changes && changes.length > 0 && (
+        <table className="w-full text-xs">
+          <thead className="text-content-muted">
+            <tr>
+              <th className="text-left py-1 pr-3 font-medium">Field</th>
+              <th className="text-right py-1 pr-3 font-medium">Now</th>
+              <th className="text-right py-1 font-medium">Proposed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {changes.map((c) => (
+              <tr key={c.field} className="border-t border-border-subtle">
+                <td className="py-1 pr-3">{c.field.replace(/_/g, " ")}</td>
+                <td className="py-1 pr-3 text-right tabular-nums text-content-muted">{c.from ?? "—"}</td>
+                <td className="py-1 text-right tabular-nums font-medium">{c.to ?? "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <details className="text-xs">
+        <summary className="cursor-pointer text-content-muted">Exact change (payload)</summary>
+        <pre className="mt-2 p-3 bg-subtle rounded-lg overflow-x-auto">{JSON.stringify(p.payload, null, 2)}</pre>
+      </details>
+    </div>
+  );
+}
+
+function ProposalCard({ p, onChanged }: { p: AgentProposal; onChanged: () => void }) {
+  const [busy, setBusy] = useState<"approve" | "reject" | "revert" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run(kind: "approve" | "reject" | "revert") {
+    setError(null);
+    let reason: string | undefined;
+    if (kind === "reject") {
+      const r = window.prompt("Reason for rejecting (optional; the agent can see it):", "");
+      if (r === null) return;
+      reason = r;
+    }
+    if (kind === "revert" && !window.confirm("Undo this change?")) return;
+    setBusy(kind);
+    try {
+      if (kind === "approve") await approveAgentProposal(p.id);
+      if (kind === "reject") await rejectAgentProposal(p.id, reason);
+      if (kind === "revert") await revertAgentProposal(p.id);
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <Card>
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 mb-1">
+            <Badge variant={STATUS_VARIANT[p.status]}>{p.status}</Badge>
+            <Badge variant="purple">{ACTION_LABEL[p.action_type] ?? p.action_type}</Badge>
+          </div>
+          <h3 className="font-semibold text-content-primary">{p.title}</h3>
+          <p className="text-xs text-content-muted">
+            {p.agent_name ? `Proposed by ${p.agent_name}` : "Proposed in the app"} · {when(p.created_at)}
+            {p.decided_at && ` · decided ${when(p.decided_at)}`}
+            {p.reverted_at && ` · reverted ${when(p.reverted_at)}`}
+          </p>
+        </div>
+        <div className="flex gap-2 shrink-0">
+          {p.status === "pending" && (
+            <>
+              <Button size="sm" loading={busy === "approve"} disabled={!!busy} onClick={() => run("approve")}>
+                Approve
+              </Button>
+              <Button size="sm" variant="secondary" loading={busy === "reject"} disabled={!!busy} onClick={() => run("reject")}>
+                Reject
+              </Button>
+            </>
+          )}
+          {p.status === "applied" && (
+            <Button size="sm" variant="secondary" loading={busy === "revert"} disabled={!!busy} onClick={() => run("revert")}>
+              Undo
+            </Button>
+          )}
+        </div>
+      </div>
+      {p.rationale && <p className="text-sm text-content-secondary mb-3 whitespace-pre-line">{p.rationale}</p>}
+      <PreviewDetails p={p} />
+      {p.error && (
+        <p className="mt-3 text-sm text-red-600 dark:text-red-400">
+          {p.status === "rejected" ? "Reason: " : "Error: "}
+          {p.error}
+        </p>
+      )}
+      {error && <p className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+    </Card>
+  );
+}
+
+function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
+  const [filter, setFilter] = useState<AgentProposalStatus | "all">("pending");
+  const [items, setItems] = useState<AgentProposal[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    setError(null);
+    listAgentProposals(filter === "all" ? undefined : filter)
+      .then((rows) => {
+        setItems(rows);
+        if (filter === "pending") onCount(rows.length);
+      })
+      .catch((e) => setError(e.message));
+    if (filter !== "pending") listAgentProposals("pending").then((r) => onCount(r.length)).catch(() => {});
+  }, [filter, onCount]);
+
+  useEffect(load, [load]);
+
+  const filters: (AgentProposalStatus | "all")[] = ["pending", "applied", "rejected", "failed", "reverted", "all"];
+  return (
+    <div>
+      <div className="flex flex-wrap gap-2 mb-4">
+        {filters.map((f) => (
+          <button
+            key={f}
+            type="button"
+            onClick={() => setFilter(f)}
+            className={`text-xs px-2.5 py-1 rounded-lg border font-medium capitalize ${
+              filter === f
+                ? "bg-primary-700 border-primary-700 text-white"
+                : "border-border text-content-secondary hover:bg-subtle"
+            }`}
+          >
+            {f}
+          </button>
+        ))}
+      </div>
+      {error && <p className="text-sm text-red-600">{error}</p>}
+      {items === null && !error && <p className="text-sm text-content-muted">Loading…</p>}
+      {items?.length === 0 && (
+        <Card>
+          <p className="text-sm text-content-muted">
+            {filter === "pending"
+              ? "Nothing waiting for review. When an agent proposes a change, it shows up here."
+              : "No proposals."}
+          </p>
+        </Card>
+      )}
+      <div className="space-y-4">
+        {items?.map((p) => (
+          <ProposalCard key={p.id} p={p} onChanged={load} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── Keys ────────────────────────────────────────────────────────────────────
+
+function NewKeyBox({ created, onDone }: { created: AgentKeyCreated; onDone: () => void }) {
+  const mcpUrl = typeof window !== "undefined" ? `${window.location.origin}/mcp` : "/mcp";
+  const claudeCmd = `claude mcp add --transport http myfintech ${mcpUrl} --header "Authorization: Bearer ${created.key}"`;
+  const [copied, setCopied] = useState<string | null>(null);
+  function copy(label: string, text: string) {
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopied(label);
+      setTimeout(() => setCopied(null), 2000);
+    });
+  }
+  return (
+    <Card className="border-green-300 dark:border-green-800">
+      <h3 className="font-semibold text-content-primary mb-1">Key created: {created.name}</h3>
+      <p className="text-sm text-content-muted mb-3">Copy it now. It won&apos;t be shown again.</p>
+      <div className="space-y-3 text-sm">
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-xs font-medium text-content-muted">Key</span>
+            <button className="text-xs text-primary-600" onClick={() => copy("key", created.key)}>
+              {copied === "key" ? "Copied" : "Copy"}
+            </button>
+          </div>
+          <code className="block p-2 bg-subtle rounded break-all">{created.key}</code>
+        </div>
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-xs font-medium text-content-muted">MCP server URL (home network only)</span>
+            <button className="text-xs text-primary-600" onClick={() => copy("url", mcpUrl)}>
+              {copied === "url" ? "Copied" : "Copy"}
+            </button>
+          </div>
+          <code className="block p-2 bg-subtle rounded break-all">{mcpUrl}</code>
+        </div>
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-xs font-medium text-content-muted">Claude Code</span>
+            <button className="text-xs text-primary-600" onClick={() => copy("cmd", claudeCmd)}>
+              {copied === "cmd" ? "Copied" : "Copy"}
+            </button>
+          </div>
+          <code className="block p-2 bg-subtle rounded break-all">{claudeCmd}</code>
+        </div>
+        <p className="text-xs text-content-muted">
+          Other MCP clients (Claude Desktop, OpenWebUI…): use the URL with the header{" "}
+          <code>Authorization: Bearer &lt;key&gt;</code>. The same key also works on the REST API for GET requests.
+        </p>
+      </div>
+      <div className="mt-4">
+        <Button size="sm" variant="secondary" onClick={onDone}>
+          Done
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+function KeysTab() {
+  const [keys, setKeys] = useState<AgentKey[] | null>(null);
+  const [name, setName] = useState("");
+  const [canPropose, setCanPropose] = useState(true);
+  const [days, setDays] = useState("");
+  const [created, setCreated] = useState<AgentKeyCreated | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    listAgentKeys().then(setKeys).catch((e) => setError(e.message));
+  }, []);
+  useEffect(load, [load]);
+
+  async function create() {
+    setError(null);
+    setBusy(true);
+    try {
+      const k = await createAgentKey({
+        name: name.trim(),
+        scopes: canPropose ? ["read", "propose"] : ["read"],
+        expires_in_days: days ? Number(days) : null,
+      });
+      setCreated(k);
+      setName("");
+      setDays("");
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke(k: AgentKey) {
+    if (!window.confirm(`Revoke "${k.name}"? Agents using it stop working immediately.`)) return;
+    try {
+      await revokeAgentKey(k.id);
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  const input =
+    "rounded-lg border border-border bg-card text-content-primary px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500";
+
+  return (
+    <div className="space-y-4">
+      {created && <NewKeyBox created={created} onDone={() => setCreated(null)} />}
+      <Card>
+        <h3 className="font-semibold text-content-primary mb-1">New agent key</h3>
+        <p className="text-sm text-content-muted mb-4">
+          A key acts as you. Agents can read your household&apos;s data and, with &quot;Can propose changes&quot;, suggest
+          changes that wait here for your approval. They can never change anything directly.
+        </p>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="text-xs font-medium text-content-muted">
+            Name
+            <input
+              className={`${input} block mt-1 w-56`}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Claude Code on desktop"
+            />
+          </label>
+          <label className="text-xs font-medium text-content-muted">
+            Expires after (days)
+            <input
+              className={`${input} block mt-1 w-32`}
+              type="number"
+              min={1}
+              value={days}
+              onChange={(e) => setDays(e.target.value)}
+              placeholder="never"
+            />
+          </label>
+          <label className="flex items-center gap-2 text-sm text-content-secondary pb-2">
+            <input type="checkbox" checked={canPropose} onChange={(e) => setCanPropose(e.target.checked)} />
+            Can propose changes
+          </label>
+          <Button size="sm" loading={busy} disabled={!name.trim()} onClick={create}>
+            Create key
+          </Button>
+        </div>
+        {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      </Card>
+      <Card padding="none">
+        <table className="w-full text-sm">
+          <thead className="text-xs text-content-muted">
+            <tr className="border-b border-border-subtle">
+              <th className="text-left font-medium px-4 py-2">Name</th>
+              <th className="text-left font-medium px-4 py-2">Key</th>
+              <th className="text-left font-medium px-4 py-2">Access</th>
+              <th className="text-left font-medium px-4 py-2">Last used</th>
+              <th className="px-4 py-2" />
+            </tr>
+          </thead>
+          <tbody>
+            {keys?.length === 0 && (
+              <tr>
+                <td colSpan={5} className="px-4 py-4 text-content-muted">
+                  No keys yet.
+                </td>
+              </tr>
+            )}
+            {keys?.map((k) => (
+              <tr key={k.id} className="border-b border-border-subtle last:border-0">
+                <td className="px-4 py-2 text-content-primary">{k.name}</td>
+                <td className="px-4 py-2 font-mono text-xs">{k.key_prefix}…</td>
+                <td className="px-4 py-2">
+                  {k.revoked_at ? (
+                    <Badge variant="neutral">revoked</Badge>
+                  ) : k.expires_at && new Date(k.expires_at) < new Date() ? (
+                    <Badge variant="neutral">expired</Badge>
+                  ) : (
+                    <span className="text-xs text-content-secondary">
+                      {k.scopes.includes("propose") ? "Read + propose" : "Read only"}
+                      {k.expires_at && ` · until ${new Date(k.expires_at).toLocaleDateString()}`}
+                    </span>
+                  )}
+                </td>
+                <td className="px-4 py-2 text-xs text-content-muted">{when(k.last_used_at)}</td>
+                <td className="px-4 py-2 text-right">
+                  {!k.revoked_at && (
+                    <Button size="sm" variant="ghost" onClick={() => revoke(k)}>
+                      Revoke
+                    </Button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+    </div>
+  );
+}
+
+// ─── Activity ────────────────────────────────────────────────────────────────
+
+function ActivityTab() {
+  const [rows, setRows] = useState<AgentAction[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    listAgentActions(300).then(setRows).catch((e) => setError(e.message));
+  }, []);
+
+  return (
+    <Card padding="none">
+      {error && <p className="p-4 text-sm text-red-600">{error}</p>}
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-xs text-content-muted">
+            <tr className="border-b border-border-subtle">
+              <th className="text-left font-medium px-4 py-2">When</th>
+              <th className="text-left font-medium px-4 py-2">Agent</th>
+              <th className="text-left font-medium px-4 py-2">What</th>
+              <th className="text-right font-medium px-4 py-2">Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows?.length === 0 && (
+              <tr>
+                <td colSpan={4} className="px-4 py-4 text-content-muted">
+                  No agent activity yet.
+                </td>
+              </tr>
+            )}
+            {rows?.map((a) => (
+              <tr key={a.id} className="border-b border-border-subtle last:border-0 align-top">
+                <td className="px-4 py-2 text-xs text-content-muted whitespace-nowrap">{when(a.created_at)}</td>
+                <td className="px-4 py-2 text-xs">{a.agent_name ?? "—"}</td>
+                <td className="px-4 py-2 text-xs">
+                  {a.kind === "request" ? (
+                    <span className="font-mono">
+                      {a.method} {a.path}
+                      {a.query ? `?${a.query}` : ""}
+                    </span>
+                  ) : (
+                    <span>
+                      You {a.kind === "approve" ? "approved" : a.kind === "reject" ? "rejected" : a.kind === "revert" ? "undid" : "tried to apply"} a proposal
+                      {a.detail ? ` (${a.detail})` : ""}
+                    </span>
+                  )}
+                </td>
+                <td className="px-4 py-2 text-xs text-right whitespace-nowrap">
+                  {a.status_code != null && (
+                    <Badge variant={a.status_code < 300 ? "success" : a.status_code < 500 ? "warning" : "error"}>
+                      {a.status_code}
+                    </Badge>
+                  )}
+                  {a.duration_ms != null && <span className="ml-2 text-content-muted">{a.duration_ms} ms</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
+// ─── Page ────────────────────────────────────────────────────────────────────
+
+export default function AgentsPage() {
+  const [tab, setTab] = useState<Tab>("approvals");
+  const [pending, setPending] = useState<number | null>(null);
+  const tabs: { id: Tab; label: string }[] = [
+    { id: "approvals", label: pending ? `Approvals (${pending})` : "Approvals" },
+    { id: "keys", label: "Agent keys" },
+    { id: "activity", label: "Activity" },
+  ];
+  return (
+    <div>
+      <PageHeader
+        title="AI Agents"
+        subtitle="Agents read your data through keys you control. Every change they suggest waits here for approval."
+      />
+      <div className="flex gap-1 border-b border-border-subtle mb-6">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+              tab === t.id
+                ? "border-primary-600 text-primary-600 dark:text-primary-400 dark:border-primary-400"
+                : "border-transparent text-content-muted hover:text-content-primary"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {tab === "approvals" && <ApprovalsTab onCount={setPending} />}
+      {tab === "keys" && <KeysTab />}
+      {tab === "activity" && <ActivityTab />}
+    </div>
+  );
+}

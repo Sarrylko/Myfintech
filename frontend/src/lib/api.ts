@@ -3546,3 +3546,102 @@ export async function getTaxChecklist(year: number): Promise<TaxChecklistRespons
   return apiFetch<TaxChecklistResponse>(`/api/v1/tax/checklist?year=${year}`, {});
 }
 
+
+// ─── AI Agents: keys, proposals (approval queue), audit log ─────────────────
+
+export interface AgentKey {
+  id: string;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  created_at: string | null;
+  last_used_at: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface AgentKeyCreated extends AgentKey {
+  key: string; // shown once
+}
+
+export type AgentProposalStatus = "pending" | "applied" | "rejected" | "failed" | "reverted";
+
+export interface AgentProposalPreview {
+  summary?: string;
+  warnings?: string[];
+  [key: string]: unknown;
+}
+
+export interface AgentProposal {
+  id: string;
+  action_type: string;
+  title: string;
+  rationale: string | null;
+  payload: Record<string, unknown>;
+  preview: AgentProposalPreview | null;
+  status: AgentProposalStatus;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  error: string | null;
+  agent_key_id: string | null;
+  agent_name: string | null;
+  created_at: string | null;
+  decided_at: string | null;
+  decided_by: string | null;
+  reverted_at: string | null;
+}
+
+export interface AgentAction {
+  id: string;
+  kind: string;
+  agent_name: string | null;
+  user_id: string | null;
+  method: string | null;
+  path: string | null;
+  query: string | null;
+  status_code: number | null;
+  duration_ms: number | null;
+  proposal_id: string | null;
+  detail: string | null;
+  created_at: string | null;
+}
+
+export async function listAgentProposals(status?: AgentProposalStatus): Promise<AgentProposal[]> {
+  const q = status ? `?status=${status}` : "";
+  return apiFetch<AgentProposal[]>(`/api/v1/agent/proposals${q}`);
+}
+
+export async function approveAgentProposal(id: string): Promise<AgentProposal> {
+  return apiFetch<AgentProposal>(`/api/v1/agent/proposals/${id}/approve`, { method: "POST" });
+}
+
+export async function rejectAgentProposal(id: string, reason?: string): Promise<AgentProposal> {
+  return apiFetch<AgentProposal>(`/api/v1/agent/proposals/${id}/reject`, {
+    method: "POST",
+    body: JSON.stringify({ reason: reason || null }),
+  });
+}
+
+export async function revertAgentProposal(id: string): Promise<AgentProposal> {
+  return apiFetch<AgentProposal>(`/api/v1/agent/proposals/${id}/revert`, { method: "POST" });
+}
+
+export async function listAgentKeys(): Promise<AgentKey[]> {
+  return apiFetch<AgentKey[]>("/api/v1/agent/keys");
+}
+
+export async function createAgentKey(body: {
+  name: string;
+  scopes: string[];
+  expires_in_days?: number | null;
+}): Promise<AgentKeyCreated> {
+  return apiFetch<AgentKeyCreated>("/api/v1/agent/keys", { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function revokeAgentKey(id: string): Promise<void> {
+  return apiFetch<void>(`/api/v1/agent/keys/${id}`, { method: "DELETE" });
+}
+
+export async function listAgentActions(limit = 200): Promise<AgentAction[]> {
+  return apiFetch<AgentAction[]>(`/api/v1/agent/actions?limit=${limit}`);
+}

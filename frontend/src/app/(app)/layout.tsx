@@ -17,6 +17,7 @@ import {
   FileSpreadsheet,
   Zap,
   Bot,
+  ListChecks,
   ShieldCheck,
   Settings2,
   Menu,
@@ -77,6 +78,7 @@ const navSections: NavSection[] = [
     items: [
       { href: "/rules", label: "Rules", icon: Zap },
       { href: "/ai", label: "AI Assistant", icon: Bot },
+      { href: "/agents", label: "AI Agents", icon: ListChecks },
       { href: "/sync-health", label: "Sync Health", icon: ShieldCheck },
     ],
   },
