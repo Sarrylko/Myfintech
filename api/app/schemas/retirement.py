@@ -229,6 +229,9 @@ class RetirementProjectionResponse(BaseModel):
     on_track_pct: float
     probability_of_success: float
     probability_method: str = "monte_carlo"  # "monte_carlo" | "heuristic"
+    sustainable_annual_income: float | None = None  # max spending (today's $) at sustainable_confidence_pct success
+    sustainable_confidence_pct: float | None = None
+    life_years_in_retirement: int | None = None
     tax_deferred_balance: float
     taxable_investment_balance: float
     tax_exempt_balance: float

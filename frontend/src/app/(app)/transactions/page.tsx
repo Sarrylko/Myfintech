@@ -3,12 +3,37 @@
 import CountryGate from "@/components/CountryGate";
 import MerchantLogo from "@/components/MerchantLogo";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import dynamic from "next/dynamic";
+
+const TransactionsCharts = dynamic(() => import("@/components/transactions/TransactionsCharts"), { ssr: false });
+import CategoryFilter, { CategoryGroupOption } from "@/components/transactions/CategoryFilter";
+import MultiSelectFilter, { MultiSelectOption } from "@/components/transactions/MultiSelectFilter";
+import SavedViewsMenu from "@/components/transactions/SavedViewsMenu";
 import {
-  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, CartesianGrid,
-  PieChart, Pie, Cell, ReferenceLine,
-} from "recharts";
+  CategoryMode,
+  DEFAULT_FILTERS,
+  TxnFilters,
+  filtersFromQuery,
+  filtersToQuery,
+  monthRange,
+} from "@/lib/transactionFilters";
+import { LoanPaymentSplit, matchLoan, splitLoanPayment } from "@/lib/loanSplit";
+import { comparisonWindows, monthKeyOf, trailingMonthKeys } from "@/lib/periods";
+import IncomeAllocation from "@/components/transactions/IncomeAllocation";
+import InsightCards from "@/components/transactions/InsightCards";
+import RecurringPanel from "@/components/transactions/RecurringPanel";
+import { detectRecurring, findUnusual, isFixedCategory, merchantIdentity, needsLabel } from "@/lib/insights";
+import {
+  categoryGroup,
+  categoryMatches,
+  explicitReportType,
+  implicitReportType,
+} from "@/lib/reportTypes";
 import { useRouter } from "next/navigation";
 import {
+  getCategoryReportTypes,
+  saveCategoryReportTypes,
+  ReportType,
   listAllTransactions,
   listAccounts,
   listCustomCategories,
@@ -31,6 +56,8 @@ import {
   getRecurringByTransaction,
   unlinkTransactionFromRecurring,
   listHouseholdMembers,
+  listAllLoans,
+  Loan,
   Account,
   Transaction,
   TransactionSplit,
@@ -65,7 +92,7 @@ const TAXONOMY: { category: string; subcategories: string[] }[] = [
   { category: "Insurance", subcategories: ["Life Insurance", "Disability Insurance", "Umbrella Insurance"] },
   { category: "Business / Work", subcategories: ["Business Expenses", "Professional Fees", "Software", "Office Supplies", "Travel (Work)"] },
   { category: "Taxes", subcategories: ["Federal Tax", "State Tax", "Local Tax", "Estimated Payments"] },
-  { category: "Transfers", subcategories: ["Internal Transfer", "Credit Card Payment", "Account Transfer"] },
+  { category: "Transfers", subcategories: ["Internal Transfer", "Credit Card Payment", "Account Transfer", "Wire Transfer", "Loan Payment"] },
   { category: "Miscellaneous", subcategories: ["Cash Withdrawal", "Uncategorized", "Adjustment"] },
 ];
 
@@ -1282,17 +1309,25 @@ export default function TransactionsPage() {
   const [customCategories, setCustomCategories] = useState<CustomCategory[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [search, setSearch] = useState("");
-  const [selectedAccount, setSelectedAccount] = useState("all");
-  const [selectedCategory, setSelectedCategory] = useState("all");
-  const [datePreset, setDatePreset] = useState("this_month");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  // All filters live in one object so they can round-trip through the URL and saved views
+  const [filters, setFilters] = useState<TxnFilters>(DEFAULT_FILTERS);
+  const patchFilters = useCallback((patch: Partial<TxnFilters>) => setFilters((f) => ({ ...f, ...patch })), []);
+  const {
+    search, account: selectedAccount, categories: categoryFilter, datePreset, dateFrom, dateTo,
+    hideTransfers, hideSavings, hideBusiness, showIgnored,
+  } = filters;
+  const setSearch = (search: string) => patchFilters({ search });
+  const setSelectedAccount = (account: string) => patchFilters({ account });
+  const setCategoryFilter = (categories: Record<string, CategoryMode>) => patchFilters({ categories });
+  const [reportOverrides, setReportOverrides] = useState<Record<string, ReportType>>({});
+  const [loans, setLoans] = useState<Loan[]>([]);
+  // Date range to return to when un-drilling from a month clicked in the chart
+  const drillFromRef = useRef<Pick<TxnFilters, "datePreset" | "dateFrom" | "dateTo"> | null>(null);
+  const [urlReady, setUrlReady] = useState(false);
   const [page, setPage] = useState(1);
   const [sortField, setSortField] = useState<"date" | "amount">("date");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [showCharts, setShowCharts] = useState(true);
-  const [showIgnored, setShowIgnored] = useState(false);
   const [editTxn, setEditTxn] = useState<Transaction | null>(null);
   const [receiptTxn, setReceiptTxn] = useState<Transaction | null>(null);
   const [showImport, setShowImport] = useState(false);
@@ -1317,13 +1352,17 @@ export default function TransactionsPage() {
         if (batch.length < PAGE) break;
         offset += PAGE;
       }
-      const [accts, customCats, householdMembers] = await Promise.all([
+      const [accts, customCats, householdMembers, overrides, allLoans] = await Promise.all([
         listAccounts(), listCustomCategories(), listHouseholdMembers(),
+        getCategoryReportTypes().catch(() => ({} as Record<string, ReportType>)),
+        listAllLoans().catch(() => [] as Loan[]),
       ]);
+      setLoans(allLoans);
       setTransactions(all);
       setAccounts(accts);
       setCustomCategories(customCats);
       setMembers(householdMembers);
+      setReportOverrides(overrides);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load transactions");
     } finally {
@@ -1332,6 +1371,17 @@ export default function TransactionsPage() {
   }, [router]);
 
   useEffect(() => { loadData(); }, [loadData]);
+
+  // Filters <-> URL query string (bookmarkable; also what saved views store)
+  useEffect(() => {
+    setFilters(filtersFromQuery(window.location.search));
+    setUrlReady(true);
+  }, []);
+  const filterQuery = filtersToQuery(filters);
+  useEffect(() => {
+    if (!urlReady) return;
+    window.history.replaceState(null, "", filterQuery ? `?${filterQuery}` : window.location.pathname);
+  }, [filterQuery, urlReady]);
 
   // Load rental properties/units/leases whenever the edit modal opens (needed for rental income + property expense panels)
   useEffect(() => {
@@ -1358,13 +1408,16 @@ export default function TransactionsPage() {
     customTaxonomy.push({ category: parent.name, subcategories: children });
   }
 
-  const accountMap: Record<string, Account> = {};
-  for (const a of accounts) accountMap[a.id] = a;
+  const accountMap: Record<string, Account> = useMemo(() => {
+    const m: Record<string, Account> = {};
+    for (const a of accounts) m[a.id] = a;
+    return m;
+  }, [accounts]);
 
   // IDs of accounts belonging to the active country (null-account txns pass through)
-  const countryAccountIds = new Set(
+  const countryAccountIds = useMemo(() => new Set(
     accounts.filter((a) => a.country === activeCountryCode).map((a) => a.id)
-  );
+  ), [accounts, activeCountryCode]);
 
   const allCategories = [...TAXONOMY.map((t) => t.category), ...parentCats.map((c) => c.name)];
 
@@ -1373,52 +1426,291 @@ export default function TransactionsPage() {
   const effectiveFrom = datePreset === "custom" ? (dateFrom ? new Date(dateFrom + "T00:00:00") : null) : presetFrom;
   const effectiveTo   = datePreset === "custom" ? (dateTo   ? new Date(dateTo   + "T23:59:59") : null) : presetTo;
 
-  const filtered = transactions.filter((t) => {
+  // ── Report types: how each transaction counts in totals & charts ───────────
+  const reportTypeOfKey = useCallback(
+    (key: string): ReportType => explicitReportType(key, reportOverrides) ?? implicitReportType(key),
+    [reportOverrides],
+  );
+  const txnReportType = useCallback(
+    (t: Transaction): ReportType =>
+      explicitReportType(t.plaid_category, reportOverrides) ?? (t.is_transfer ? "transfer" : "cashflow"),
+    [reportOverrides],
+  );
+
+  async function handleReportTypeChange(key: string, type: ReportType) {
+    const prev = reportOverrides;
+    const next = { ...prev };
+    delete next[key];
+    // Only store an override when it differs from what the key inherits
+    const inherited = explicitReportType(key, next) ?? implicitReportType(key);
+    if (type !== inherited) next[key] = type;
+    setReportOverrides(next);
+    try {
+      setReportOverrides(await saveCategoryReportTypes(next));
+    } catch (e) {
+      setReportOverrides(prev);
+      setError(e instanceof Error ? e.message : "Failed to save category setting");
+    }
+  }
+
+  const txnCategories = (t: Transaction): string[] =>
+    t.has_splits && t.splits.length > 0
+      ? t.splits.map((s) => s.category || "Uncategorized")
+      : [t.plaid_category || "Uncategorized"];
+
+  const includeKeys = useMemo(() => Object.keys(categoryFilter).filter((k) => categoryFilter[k] === "include"), [categoryFilter]);
+  const excludeKeys = useMemo(() => Object.keys(categoryFilter).filter((k) => categoryFilter[k] === "exclude"), [categoryFilter]);
+
+  // Category groups + subcategories present in this country's transactions
+  const categoryOptions: CategoryGroupOption[] = useMemo(() => {
+    const groups: Record<string, { count: number; items: Record<string, number> }> = {};
+    for (const t of transactions) {
+      if (t.account_id && !countryAccountIds.has(t.account_id)) continue;
+      for (const cat of txnCategories(t)) {
+        const group = categoryGroup(cat) || cat;
+        groups[group] ??= { count: 0, items: {} };
+        groups[group].count += 1;
+        if (cat !== group) groups[group].items[cat] = (groups[group].items[cat] || 0) + 1;
+      }
+    }
+    return Object.entries(groups)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([group, { count, items }]) => ({
+        group,
+        count,
+        items: Object.entries(items)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, n]) => ({ key, label: key.slice(group.length + 3), count: n })),
+      }));
+  }, [transactions, countryAccountIds]);
+
+  // ── Merchant / person keys and options for the multi-select filters ─────────
+  const merchantKey = (t: Transaction) => t.merchant_name || t.name || "Unknown";
+  const memberIdSet = useMemo(() => new Set(members.map((m) => m.id)), [members]);
+  const personOf = useCallback((t: Transaction): string => {
+    const owner = t.account_id ? accountMap[t.account_id]?.owner_user_id : null;
+    return owner && memberIdSet.has(owner) ? owner : "shared";
+  }, [accountMap, memberIdSet]);
+  const personLabel = (id: string) =>
+    id === "shared" ? "Joint / shared" : members.find((m) => m.id === id)?.full_name ?? "Unknown";
+
+  const merchantOptions: MultiSelectOption[] = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const t of transactions) {
+      if (t.account_id && !countryAccountIds.has(t.account_id)) continue;
+      const k = merchantKey(t);
+      counts[k] = (counts[k] || 0) + 1;
+    }
+    return Object.entries(counts)
+      .sort(([, a], [, b]) => b - a)
+      .map(([value, count]) => ({ value, label: value, count }));
+  }, [transactions, countryAccountIds]);
+
+  const peopleOptions: MultiSelectOption[] = useMemo(
+    () => [
+      ...members.map((m) => ({ value: m.id, label: m.full_name })),
+      { value: "shared", label: "Joint / shared accounts" },
+    ],
+    [members],
+  );
+
+  // ── Loan payments: estimated interest + escrow (spending) vs principal (equity)
+  const loanSplits = useMemo(() => {
+    const m = new Map<string, LoanPaymentSplit>();
+    if (!filters.splitLoans || loans.length === 0) return m;
+    for (const t of transactions) {
+      if (t.has_splits || txnReportType(t) !== "cashflow") continue;
+      const loan = matchLoan(t, loans);
+      const split = loan && splitLoanPayment(t, loan);
+      if (split) m.set(t.id, split);
+    }
+    return m;
+  }, [transactions, loans, filters.splitLoans, txnReportType]);
+  /** The part of a positive transaction that counts as spending */
+  const spendPart = useCallback(
+    (t: Transaction) => parseFloat(t.amount) - (loanSplits.get(t.id)?.principal ?? 0),
+    [loanSplits],
+  );
+
+  const amountMin = filters.amountMin === "" ? null : parseFloat(filters.amountMin);
+  const amountMax = filters.amountMax === "" ? null : parseFloat(filters.amountMax);
+
+  // Every filter except the date range — the 12-month chart and the previous-
+  // period comparison reuse it with their own date windows
+  const filteredNoDate = useMemo(() => transactions.filter((t) => {
     if (t.account_id && !countryAccountIds.has(t.account_id)) return false;
     if (!showIgnored && t.is_ignored) return false;
+    const rt = txnReportType(t);
+    if (hideTransfers && rt === "transfer") return false;
+    if (hideSavings && rt === "savings") return false;
+    if (hideBusiness && t.is_business) return false;
     const matchAccount = selectedAccount === "all" || t.account_id === selectedAccount;
-    const matchCategory = selectedCategory === "all" ||
-      (t.plaid_category ?? "").toLowerCase().startsWith(selectedCategory.toLowerCase());
+    const cats = txnCategories(t);
+    const matchCategory =
+      (includeKeys.length === 0 || cats.some((c) => includeKeys.some((k) => categoryMatches(c, k)))) &&
+      (excludeKeys.length === 0 || !cats.every((c) => excludeKeys.some((k) => categoryMatches(c, k))));
     const q = search.toLowerCase();
     const matchSearch = !q ||
       t.name.toLowerCase().includes(q) ||
       (t.merchant_name ?? "").toLowerCase().includes(q) ||
       (t.plaid_category ?? "").toLowerCase().includes(q) ||
       (t.notes ?? "").toLowerCase().includes(q);
-    const txnDate = new Date(t.date);
-    const matchDate =
-      (!effectiveFrom || txnDate >= effectiveFrom) &&
-      (!effectiveTo   || txnDate <= effectiveTo);
-    return matchAccount && matchCategory && matchSearch && matchDate;
-  });
+    if (filters.merchants.length > 0 && !filters.merchants.includes(merchantKey(t))) return false;
+    if (filters.people.length > 0 && !filters.people.includes(personOf(t))) return false;
+    const amt = parseFloat(t.amount);
+    if (filters.direction === "income" && amt >= 0) return false;
+    if (filters.direction === "expense" && amt <= 0) return false;
+    if (amountMin !== null && !isNaN(amountMin) && Math.abs(amt) < amountMin) return false;
+    if (amountMax !== null && !isNaN(amountMax) && Math.abs(amt) > amountMax) return false;
+    return matchAccount && matchCategory && matchSearch;
+  }), [transactions, countryAccountIds, showIgnored, hideTransfers, hideSavings, hideBusiness, txnReportType, selectedAccount, includeKeys, excludeKeys, search, filters.merchants, filters.people, filters.direction, amountMin, amountMax, personOf]);
 
-  const totalExpenses = filtered.filter((t) => parseFloat(t.amount) > 0 && !t.pending && !t.is_transfer && !t.is_property_expense && !t.is_business).reduce((s, t) => s + parseFloat(t.amount), 0);
-  const totalIncome = filtered.filter((t) => parseFloat(t.amount) < 0 && !t.pending && !t.is_transfer && !t.is_rental_income && !t.is_business).reduce((s, t) => s + Math.abs(parseFloat(t.amount)), 0);
+  const inWindow = (t: Transaction, from: Date | null, to: Date | null) => {
+    const d = new Date(t.date);
+    return (!from || d >= from) && (!to || d <= to);
+  };
+  const fromMs = effectiveFrom?.getTime() ?? null;
+  const toMs = effectiveTo?.getTime() ?? null;
+  const filtered = useMemo(
+    () => filteredNoDate.filter((t) => inWindow(t, effectiveFrom, effectiveTo)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filteredNoDate, fromMs, toMs],
+  );
+
+  const isCashflow = useCallback((t: Transaction) => txnReportType(t) === "cashflow", [txnReportType]);
+
+  /** Income, spending, savings contributions and loan principal for a set of transactions */
+  const summarize = useCallback((txns: Transaction[]) => {
+    let expenses = 0, income = 0, contributions = 0, principal = 0;
+    for (const t of txns) {
+      if (t.pending || t.is_business) continue;
+      const amt = parseFloat(t.amount);
+      const rt = txnReportType(t);
+      if (rt === "cashflow") {
+        if (amt > 0 && !t.is_property_expense) {
+          expenses += spendPart(t);
+          principal += loanSplits.get(t.id)?.principal ?? 0;
+        } else if (amt < 0 && !t.is_rental_income) {
+          income += -amt;
+        }
+      } else if (rt === "savings") {
+        contributions += amt; // withdrawals (negative) subtract
+      }
+    }
+    return { expenses, income, contributions, principal };
+  }, [txnReportType, spendPart, loanSplits]);
+
+  const totals = useMemo(() => summarize(filtered), [filtered, summarize]);
+  // Category, merchant, search, direction or amount filters cut income out of the set,
+  // so income-based figures (net flow, savings rate, where income went) stop meaning anything
+  const narrowed = includeKeys.length > 0 || excludeKeys.length > 0 || filters.merchants.length > 0 ||
+    search.trim() !== "" || filters.direction !== "all" || amountMin !== null || amountMax !== null;
+  const totalExpenses = totals.expenses;
+  const totalIncome = totals.income;
+  const totalLoanPrincipal = totals.principal;
+  const totalSaved = totals.contributions + totals.principal;
   const netCashFlow = totalIncome - totalExpenses;
+  const savingsRate = totalIncome > 0 ? totalSaved / totalIncome : null;
+
+  // ── Same stretch of the previous period, and a month-end projection ─────────
+  const comparison = useMemo(() => {
+    const w = comparisonWindows(effectiveFrom, effectiveTo);
+    if (!w) return null;
+    const prev = summarize(filteredNoDate.filter((t) => inWindow(t, w.prevFrom, w.prevTo)));
+    const prevFull = summarize(filteredNoDate.filter((t) => inWindow(t, w.prevFrom, w.prevFullTo)));
+    const fmtDay = (d: Date) => d.toLocaleDateString(locale, { month: "short", day: "numeric" });
+    // Projection: what's been spent so far + what was still to come last period
+    // (handles lumpy bills like a mortgage on the 1st better than a daily rate)
+    const projectedExpenses = w.inProgress ? totals.expenses + Math.max(0, prevFull.expenses - prev.expenses) : null;
+    return { prev, label: `${fmtDay(w.prevFrom)}–${fmtDay(w.prevTo)}`, projectedExpenses };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredNoDate, summarize, fromMs, toMs, totals, locale]);
+
+  // ── Insights: recurring charges, fixed vs flexible, unlabeled, unusual ─────
+  /** Settled personal spending (same set as the Expenses total) */
+  const isSpending = useCallback((t: Transaction) =>
+    !t.pending && !t.is_business && !t.is_property_expense &&
+    parseFloat(t.amount) > 0 && txnReportType(t) === "cashflow", [txnReportType]);
+  // Recurring detection looks at all history, not just the selected dates
+  const recurring = useMemo(
+    () => detectRecurring(filteredNoDate.filter(isSpending), spendPart, merchantKey),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filteredNoDate, isSpending, spendPart],
+  );
+  const recurringIdentities = useMemo(() => new Set(recurring.map((r) => r.identity)), [recurring]);
+  const periodSpending = useMemo(() => filtered.filter(isSpending), [filtered, isSpending]);
+  const fixedFlexible = useMemo(() => {
+    let fixed = 0, flexible = 0;
+    for (const t of periodSpending) {
+      const amount = spendPart(t);
+      if (isFixedCategory(t.plaid_category) || recurringIdentities.has(merchantIdentity(t))) fixed += amount;
+      else flexible += amount;
+    }
+    return { fixed, flexible };
+  }, [periodSpending, spendPart, recurringIdentities]);
+  const unlabeled = useMemo(() => {
+    const list = periodSpending.filter(needsLabel);
+    return { amount: list.reduce((sum, t) => sum + spendPart(t), 0), count: list.length };
+  }, [periodSpending, spendPart]);
+  const unusual = useMemo(
+    () => findUnusual(periodSpending, filteredNoDate.filter(isSpending), spendPart),
+    [periodSpending, filteredNoDate, isSpending, spendPart],
+  );
+
+  /** "↑12%" style change vs the comparison period; null when not meaningful */
+  const pctChange = (now: number, before: number) =>
+    before > 0 ? Math.round(((now - before) / before) * 100) : null;
+  function changeVsPrev(now: number, before: number, upIsGood: boolean) {
+    const pct = pctChange(now, before);
+    if (pct === null || !comparison) return null;
+    const good = pct === 0 ? null : (pct > 0) === upIsGood;
+    return (
+      <p className="text-[10px] mt-1 tabular-nums text-gray-400 dark:text-gray-500" title={`${fmt(before)} in ${comparison.label}`}>
+        <span className={good === null ? "" : good ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-red-600 dark:text-red-400 font-semibold"}>
+          {pct > 0 ? "↑" : pct < 0 ? "↓" : "→"}{Math.abs(pct)}%
+        </span>{" "}
+        vs {comparison.label}
+      </p>
+    );
+  }
 
   // ── Chart data ──────────────────────────────────────────────────────────────
+  // Always the 12 months ending at the selected range (or today), so a single-
+  // month selection still has context; the selected months are highlighted
   const monthlyTrend = useMemo(() => {
-    const months: Record<string, { key: string; label: string; expenses: number; income: number }> = {};
-    for (const t of filtered) {
-      if (t.pending || t.is_transfer || t.is_rental_income || t.is_property_expense || t.is_business) continue;
-      const d = new Date(t.date);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      const label = d.toLocaleDateString(locale, { month: "short", year: "2-digit" });
-      if (!months[key]) months[key] = { key, label, expenses: 0, income: 0 };
-      const amt = parseFloat(t.amount);
-      if (amt > 0) months[key].expenses += amt;
-      else months[key].income += Math.abs(amt);
+    const now = new Date();
+    const anchor = effectiveTo && effectiveTo < now ? effectiveTo : now;
+    const keys = trailingMonthKeys(anchor);
+    const byMonth: Record<string, Transaction[]> = Object.fromEntries(keys.map((k) => [k, []]));
+    for (const t of filteredNoDate) {
+      const k = monthKeyOf(new Date(t.date));
+      if (byMonth[k]) byMonth[k].push(t);
     }
-    return Object.values(months)
-      .sort((a, b) => a.key.localeCompare(b.key))
-      .slice(-12);
-  }, [filtered]);
+    const fromKey = effectiveFrom ? monthKeyOf(effectiveFrom) : null;
+    const toKey = effectiveTo ? monthKeyOf(effectiveTo) : null;
+    return keys.map((key) => {
+      const s = summarize(byMonth[key]);
+      const [y, m] = key.split("-").map(Number);
+      const saved = s.contributions + s.principal;
+      return {
+        key,
+        label: new Date(y, m - 1, 1).toLocaleDateString(locale, { month: "short", year: "2-digit" }),
+        expenses: s.expenses,
+        income: s.income,
+        savingsRate: s.income > 0 ? Math.round((saved / s.income) * 100) : null,
+        selected: (!fromKey || key >= fromKey) && (!toKey || key <= toKey),
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredNoDate, summarize, fromMs, toMs, locale]);
 
+  // Averages over months that had any activity
   const monthlyTrendAverages = useMemo(() => {
-    if (monthlyTrend.length === 0) return { income: 0, expenses: 0 };
+    const active = monthlyTrend.filter((m) => m.income > 0 || m.expenses > 0);
+    if (active.length === 0) return { income: 0, expenses: 0 };
     return {
-      income: monthlyTrend.reduce((sum, m) => sum + m.income, 0) / monthlyTrend.length,
-      expenses: monthlyTrend.reduce((sum, m) => sum + m.expenses, 0) / monthlyTrend.length,
+      income: active.reduce((sum, m) => sum + m.income, 0) / active.length,
+      expenses: active.reduce((sum, m) => sum + m.expenses, 0) / active.length,
     };
   }, [monthlyTrend]);
 
@@ -1426,40 +1718,40 @@ export default function TransactionsPage() {
     const spend: Record<string, number> = {};
     for (const t of filtered) {
       const amt = parseFloat(t.amount);
-      if (amt <= 0 || t.pending || t.is_transfer || t.is_business) continue;
+      if (amt <= 0 || t.pending || t.is_business) continue;
       if (t.has_splits && t.splits.length > 0) {
-        // Distribute per split line
+        // Distribute per split line; each line counts by its own category
         for (const s of t.splits) {
           const sAmt = parseFloat(s.amount);
-          if (sAmt <= 0) continue;
+          if (sAmt <= 0 || reportTypeOfKey(s.category || "") !== "cashflow") continue;
           const cat = parseCategory(s.category).group || "Uncategorized";
           spend[cat] = (spend[cat] || 0) + sAmt;
         }
-      } else {
+      } else if (isCashflow(t)) {
         const cat = parseCategory(t.plaid_category).group || "Uncategorized";
-        spend[cat] = (spend[cat] || 0) + amt;
+        spend[cat] = (spend[cat] || 0) + spendPart(t);
       }
     }
     return Object.entries(spend)
       .sort(([, a], [, b]) => b - a)
       .slice(0, 6)
       .map(([name, amount]) => ({ name, amount }));
-  }, [filtered]);
+  }, [filtered, isCashflow, reportTypeOfKey, spendPart]);
 
   const merchantSpend = useMemo(() => {
     const spend: Record<string, number> = {};
     for (const t of filtered) {
       const amt = parseFloat(t.amount);
-      if (amt <= 0 || t.pending || t.is_transfer || t.is_business) continue;
-      const merchant = t.merchant_name || t.name || "Unknown";
-      spend[merchant] = (spend[merchant] || 0) + amt;
+      if (amt <= 0 || t.pending || !isCashflow(t) || t.is_business) continue;
+      const merchant = merchantKey(t);
+      spend[merchant] = (spend[merchant] || 0) + spendPart(t);
     }
     const sorted = Object.entries(spend).sort(([, a], [, b]) => b - a);
     const top5 = sorted.slice(0, 5).map(([name, amount]) => ({ name, amount }));
     const othersTotal = sorted.slice(5).reduce((s, [, a]) => s + a, 0);
     if (othersTotal > 0) top5.push({ name: "Everything Else", amount: othersTotal });
     return top5;
-  }, [filtered]);
+  }, [filtered, isCashflow, spendPart]);
 
   const personBreakdown = useMemo(() => {
     if (members.length === 0) return [];
@@ -1475,13 +1767,13 @@ export default function TransactionsPage() {
       const ownerId = t.account_id ? accountMap[t.account_id]?.owner_user_id : null;
       const isKnownOwner = !!ownerId && memberIds.has(ownerId);
 
-      if (amt < 0 && !t.is_transfer && !t.is_rental_income && !t.is_business) {
+      if (amt < 0 && isCashflow(t) && !t.is_rental_income && !t.is_business) {
         const income = Math.abs(amt);
         if (isKnownOwner) ownedIncome[ownerId!] = (ownedIncome[ownerId!] || 0) + income;
         else sharedIncome += income;
-      } else if (amt > 0 && !t.is_transfer && !t.is_property_expense && !t.is_business) {
-        if (isKnownOwner) ownedExpenses[ownerId!] = (ownedExpenses[ownerId!] || 0) + amt;
-        else sharedExpenses += amt;
+      } else if (amt > 0 && isCashflow(t) && !t.is_property_expense && !t.is_business) {
+        if (isKnownOwner) ownedExpenses[ownerId!] = (ownedExpenses[ownerId!] || 0) + spendPart(t);
+        else sharedExpenses += spendPart(t);
       }
     }
 
@@ -1499,22 +1791,89 @@ export default function TransactionsPage() {
           expenses: expenses + share * sharedExpenses,
         };
       })
-      .filter((p) => p.income > 0.01 || p.expenses > 0.01)
+      .filter((p, _, all) => p.income + p.expenses >= Math.max(1, ...all.map((x) => x.income + x.expenses)) * 0.01)
       .sort((a, b) => b.income - a.income);
-  }, [filtered, accountMap, members]);
+  }, [filtered, accountMap, members, isCashflow, spendPart]);
 
-  const sorted = [...filtered].sort((a, b) => {
+  const sorted = useMemo(() => [...filtered].sort((a, b) => {
     const mul = sortDir === "asc" ? 1 : -1;
     if (sortField === "date") return mul * (a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
     return mul * (parseFloat(a.amount) - parseFloat(b.amount));
-  });
+  }), [filtered, sortField, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const paginatedTxns = sorted.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   // Reset to page 1 whenever any filter changes
-  useEffect(() => { setPage(1); }, [search, selectedAccount, selectedCategory, datePreset, dateFrom, dateTo, showIgnored]);
+  useEffect(() => { setPage(1); }, [filterQuery]);
+
+  // Active filters, shown as removable chips under the filter bar
+  const activeChips: { key: string; label: string; tone: "include" | "exclude" | "neutral"; onRemove: () => void }[] = [];
+  if (search) activeChips.push({ key: "search", label: `Search: "${search}"`, tone: "neutral", onRemove: () => setSearch("") });
+  if (selectedAccount !== "all") {
+    const a = accountMap[selectedAccount];
+    activeChips.push({ key: "account", label: `Account: ${a ? a.name : "…"}`, tone: "neutral", onRemove: () => setSelectedAccount("all") });
+  }
+  for (const [k, mode] of Object.entries(categoryFilter)) {
+    activeChips.push({
+      key: `cat:${k}`,
+      label: `${mode === "include" ? "Only" : "Hide"}: ${k}`,
+      tone: mode,
+      onRemove: () => setFilters((f) => { const categories = { ...f.categories }; delete categories[k]; return { ...f, categories }; }),
+    });
+  }
+  for (const m of filters.merchants) {
+    activeChips.push({ key: `merchant:${m}`, label: `Merchant: ${m}`, tone: "include",
+      onRemove: () => setFilters((f) => ({ ...f, merchants: f.merchants.filter((x) => x !== m) })) });
+  }
+  for (const id of filters.people) {
+    activeChips.push({ key: `person:${id}`, label: `Person: ${personLabel(id)}`, tone: "include",
+      onRemove: () => setFilters((f) => ({ ...f, people: f.people.filter((x) => x !== id) })) });
+  }
+  if (filters.direction !== "all") {
+    activeChips.push({ key: "dir", label: filters.direction === "income" ? "Income only" : "Expenses only", tone: "neutral", onRemove: () => patchFilters({ direction: "all" }) });
+  }
+  if (filters.amountMin || filters.amountMax) {
+    const label = filters.amountMin && filters.amountMax ? `Amount: ${filters.amountMin}–${filters.amountMax}`
+      : filters.amountMin ? `Amount ≥ ${filters.amountMin}` : `Amount ≤ ${filters.amountMax}`;
+    activeChips.push({ key: "amount", label, tone: "neutral", onRemove: () => patchFilters({ amountMin: "", amountMax: "" }) });
+  }
+  if (datePreset === "custom" && drillFromRef.current && dateFrom) {
+    activeChips.push({ key: "drill", label: `Month: ${new Date(dateFrom + "T00:00:00").toLocaleDateString(locale, { month: "short", year: "numeric" })}`, tone: "neutral", onRemove: undrill });
+  }
+  if (hideTransfers) activeChips.push({ key: "hide-transfers", label: "Hide transfers", tone: "exclude", onRemove: () => patchFilters({ hideTransfers: false }) });
+  if (hideSavings) activeChips.push({ key: "hide-savings", label: "Hide savings & investing", tone: "exclude", onRemove: () => patchFilters({ hideSavings: false }) });
+  if (hideBusiness) activeChips.push({ key: "hide-business", label: "Hide business", tone: "exclude", onRemove: () => patchFilters({ hideBusiness: false }) });
+  if (showIgnored) activeChips.push({ key: "ignored", label: "Showing ignored", tone: "neutral", onRemove: () => patchFilters({ showIgnored: false }) });
+
+  function clearAllFilters() {
+    drillFromRef.current = null;
+    // Keep the date range and the loan-split setting; clear everything else
+    setFilters((f) => ({ ...DEFAULT_FILTERS, datePreset: f.datePreset, dateFrom: f.dateFrom, dateTo: f.dateTo, splitLoans: f.splitLoans }));
+  }
+
+  // ── Click-to-filter from the charts ─────────────────────────────────────────
+  function drillIntoMonth(monthKey: string) {
+    const { from, to } = monthRange(monthKey);
+    if (datePreset === "custom" && dateFrom === from && dateTo === to) { undrill(); return; }
+    drillFromRef.current ??= { datePreset, dateFrom, dateTo };
+    patchFilters({ datePreset: "custom", dateFrom: from, dateTo: to });
+  }
+  function undrill() {
+    const prev = drillFromRef.current ?? { datePreset: DEFAULT_FILTERS.datePreset, dateFrom: "", dateTo: "" };
+    drillFromRef.current = null;
+    patchFilters(prev);
+  }
+  function toggleCategoryOnly(group: string) {
+    setFilters((f) => {
+      const categories = { ...f.categories };
+      if (categories[group] === "include") delete categories[group];
+      else categories[group] = "include";
+      return { ...f, categories };
+    });
+  }
+  const toggleIn = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
   async function handleIgnoreTxn(txn: Transaction) {
     try {
@@ -1632,6 +1991,11 @@ export default function TransactionsPage() {
           <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Transactions</h2>
           <p className="text-sm text-gray-400 dark:text-gray-500 mt-0.5">Track, categorize and analyze your spending</p>
         </div>
+        <div className="flex items-center gap-2">
+        <SavedViewsMenu
+          currentQuery={filterQuery}
+          onApply={(query) => { drillFromRef.current = null; setFilters(filtersFromQuery(query)); }}
+        />
         <button
           type="button"
           onClick={() => setShowImport(true)}
@@ -1640,11 +2004,12 @@ export default function TransactionsPage() {
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
           Import CSV
         </button>
+        </div>
       </div>
 
       {/* Summary strip */}
       {filtered.length > 0 && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
+        <div className={`grid grid-cols-2 md:grid-cols-3 ${narrowed ? "" : "xl:grid-cols-5"} gap-3 mb-5`}>
           <div className="bg-gradient-to-br from-red-50 to-white dark:from-red-950/40 dark:to-slate-800 rounded-xl border border-red-100 dark:border-red-900/30 p-4">
             <div className="flex items-center gap-2 mb-2">
               <div className="w-6 h-6 rounded-lg bg-red-100 dark:bg-red-900/50 flex items-center justify-center">
@@ -1652,9 +2017,21 @@ export default function TransactionsPage() {
               </div>
               <p className="text-xs text-gray-500 dark:text-gray-400 font-semibold uppercase tracking-wide">Expenses</p>
             </div>
-            <p className="text-xl font-bold text-red-600 dark:text-red-400 tabular-nums">-{fmt(totalExpenses)}</p>
-            <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1">Transfers & property expenses excluded</p>
+            <p className="text-xl font-bold text-red-600 dark:text-red-400 tabular-nums" title="Transfers, savings & property expenses excluded">-{fmt(totalExpenses)}</p>
+            {comparison ? (
+              <>
+                {changeVsPrev(totalExpenses, comparison.prev.expenses, false)}
+                {comparison.projectedExpenses !== null && (
+                  <p className="text-[10px] text-gray-400 dark:text-gray-500 tabular-nums" title="Spent so far plus what was still to come at this point last period">
+                    On pace for {fmt(comparison.projectedExpenses)}
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1">Transfers, savings & property expenses excluded</p>
+            )}
           </div>
+          {!narrowed && (<>
           <div className="bg-gradient-to-br from-emerald-50 to-white dark:from-emerald-950/40 dark:to-slate-800 rounded-xl border border-emerald-100 dark:border-emerald-900/30 p-4">
             <div className="flex items-center gap-2 mb-2">
               <div className="w-6 h-6 rounded-lg bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center">
@@ -1662,8 +2039,12 @@ export default function TransactionsPage() {
               </div>
               <p className="text-xs text-gray-500 dark:text-gray-400 font-semibold uppercase tracking-wide">Income</p>
             </div>
-            <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">+{fmt(totalIncome)}</p>
-            <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1">Transfers excluded</p>
+            <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums" title="Transfers excluded">+{fmt(totalIncome)}</p>
+            {comparison ? (
+              changeVsPrev(totalIncome, comparison.prev.income, true)
+            ) : (
+              <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1">Transfers excluded</p>
+            )}
           </div>
           <div className={`bg-gradient-to-br ${netCashFlow >= 0 ? "from-blue-50 to-white dark:from-blue-950/40 dark:to-slate-800 border-blue-100 dark:border-blue-900/30" : "from-orange-50 to-white dark:from-orange-950/40 dark:to-slate-800 border-orange-100 dark:border-orange-900/30"} rounded-xl border p-4`}>
             <div className="flex items-center gap-2 mb-2">
@@ -1675,6 +2056,27 @@ export default function TransactionsPage() {
             <p className={`text-xl font-bold tabular-nums ${netCashFlow >= 0 ? "text-blue-600 dark:text-blue-400" : "text-orange-600 dark:text-orange-400"}`}>
               {netCashFlow >= 0 ? "+" : "-"}{fmt(Math.abs(netCashFlow))}
             </p>
+            <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1">Income minus spending, before savings</p>
+          </div>
+          </>)}
+          <div className="bg-gradient-to-br from-violet-50 to-white dark:from-violet-950/40 dark:to-slate-800 rounded-xl border border-violet-100 dark:border-violet-900/30 p-4">
+            <div className="flex items-center gap-2 mb-2">
+              <div className="w-6 h-6 rounded-lg bg-violet-100 dark:bg-violet-900/50 flex items-center justify-center">
+                <svg className="w-3.5 h-3.5 text-violet-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+              </div>
+              <p className="text-xs text-gray-500 dark:text-gray-400 font-semibold uppercase tracking-wide">Saved &amp; Invested</p>
+            </div>
+            <p className="text-xl font-bold text-violet-600 dark:text-violet-400 tabular-nums">
+              {totalSaved >= 0 ? "" : "-"}{fmt(Math.abs(totalSaved))}
+              {savingsRate !== null && !narrowed && (
+                <span className="text-xs font-semibold text-violet-500 dark:text-violet-300 ml-2" title="Savings rate: saved & invested (incl. loan principal) ÷ income">
+                  {Math.round(savingsRate * 100)}% of income
+                </span>
+              )}
+            </p>
+            <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1">
+              {totalLoanPrincipal > 0 ? `Incl. ${fmt(totalLoanPrincipal)} loan principal (est.)` : "Categories counted as savings"}
+            </p>
           </div>
           <div className="bg-gradient-to-br from-slate-50 to-white dark:from-slate-700/40 dark:to-slate-800 rounded-xl border border-slate-100 dark:border-slate-700 p-4">
             <div className="flex items-center gap-2 mb-2">
@@ -1684,8 +2086,35 @@ export default function TransactionsPage() {
               <p className="text-xs text-gray-500 dark:text-gray-400 font-semibold uppercase tracking-wide">Transactions</p>
             </div>
             <p className="text-xl font-bold text-gray-900 dark:text-white tabular-nums">{filtered.length.toLocaleString()}</p>
+            {narrowed && (
+              <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1">Filtered view · income and net flow hidden</p>
+            )}
           </div>
         </div>
+      )}
+
+      {filtered.length > 0 && !narrowed && (
+        <IncomeAllocation
+          income={totalIncome}
+          spending={totalExpenses}
+          contributions={totals.contributions}
+          principal={totalLoanPrincipal}
+          fmt={fmt}
+        />
+      )}
+      {filtered.length > 0 && (
+        <InsightCards
+          fixed={fixedFlexible.fixed}
+          flexible={fixedFlexible.flexible}
+          unlabeled={unlabeled}
+          totalSpending={totalExpenses}
+          unusual={unusual}
+          fmt={fmt}
+          fmtDate={fmtDate}
+          merchantLabel={merchantKey}
+          onReviewUnlabeled={() => patchFilters({ categories: { Uncategorized: "include", Miscellaneous: "include" } })}
+          onMerchantClick={(m) => patchFilters({ merchants: [m] })}
+        />
       )}
 
       {/* ── Analytics ────────────────────────────────────────────── */}
@@ -1707,190 +2136,31 @@ export default function TransactionsPage() {
           </div>
 
           {showCharts && (
-            <div className="flex flex-col gap-4">
-
-              {/* Row 1: Monthly Cash Flow + Top Categories */}
-              <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
-
-                {/* Monthly Cash Flow */}
-                <div className="lg:col-span-3 bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 shadow-sm p-5">
-                  <div className="flex items-center justify-between mb-4">
-                    <div>
-                      <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">Monthly Cash Flow</p>
-                      <p className="text-xs text-gray-400 mt-0.5">Income vs expenses over time</p>
-                    </div>
-                    <div className="flex items-center gap-3 text-xs text-gray-500">
-                      <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-finance-500 inline-block" />Income</span>
-                      <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" />Expenses</span>
-                    </div>
-                  </div>
-                  {monthlyTrend.length === 0 ? (
-                    <p className="text-xs text-gray-400 py-8 text-center">No data</p>
-                  ) : (
-                    <ResponsiveContainer width="100%" height={200}>
-                      <BarChart data={monthlyTrend} barSize={12} barCategoryGap="35%">
-                        <CartesianGrid strokeDasharray="4 4" stroke="#e4e8ed" strokeOpacity={0.5} vertical={false} />
-                        <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#7a8fa6" }} axisLine={false} tickLine={false} />
-                        <YAxis tickFormatter={(v) => v >= 1000 ? `$${(v / 1000).toFixed(0)}k` : `$${v}`} width={42} tick={{ fontSize: 11, fill: "#7a8fa6" }} axisLine={false} tickLine={false} />
-                        <Tooltip formatter={(v: number, name: string) => [fmt(v), name.charAt(0).toUpperCase() + name.slice(1)]} contentStyle={{ fontSize: 12, borderRadius: 10, border: "1px solid #c8d2db", boxShadow: "0 4px 12px rgba(0,51,102,0.08)" }} cursor={{ fill: "rgba(0,51,102,0.03)" }} />
-                        <Bar dataKey="income"   name="income"   fill="#007A33" radius={[4, 4, 0, 0]} />
-                        <Bar dataKey="expenses" name="expenses" fill="#f43f5e" radius={[4, 4, 0, 0]} />
-                        <ReferenceLine
-                          y={monthlyTrendAverages.income}
-                          stroke="#007A33"
-                          strokeDasharray="5 4"
-                          strokeWidth={1.5}
-                          ifOverflow="extendDomain"
-                          label={{ value: `Avg ${fmt(monthlyTrendAverages.income)}`, position: "insideTopLeft", fontSize: 10, fill: "#007A33" }}
-                        />
-                        <ReferenceLine
-                          y={monthlyTrendAverages.expenses}
-                          stroke="#f43f5e"
-                          strokeDasharray="5 4"
-                          strokeWidth={1.5}
-                          ifOverflow="extendDomain"
-                          label={{ value: `Avg ${fmt(monthlyTrendAverages.expenses)}`, position: "insideBottomLeft", fontSize: 10, fill: "#f43f5e" }}
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  )}
-                </div>
-
-                {/* Top Spending Categories */}
-                <div className="lg:col-span-2 bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 shadow-sm p-5">
-                  <div className="mb-4">
-                    <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">Top Spending</p>
-                    <p className="text-xs text-gray-400 mt-0.5">By category this period</p>
-                  </div>
-                  {categorySpend.length === 0 ? (
-                    <p className="text-xs text-gray-400 py-8 text-center">No expense data</p>
-                  ) : (
-                    <div className="space-y-3">
-                      {categorySpend.map(({ name, amount }, idx) => {
-                        const pct = Math.round((amount / totalExpenses) * 100);
-                        const barPct = Math.round((amount / categorySpend[0].amount) * 100);
-                        const barColors = [
-                          "bg-gradient-to-r from-indigo-400 to-indigo-500",
-                          "bg-gradient-to-r from-violet-400 to-violet-500",
-                          "bg-gradient-to-r from-blue-400 to-blue-500",
-                          "bg-gradient-to-r from-sky-400 to-sky-500",
-                          "bg-gradient-to-r from-teal-400 to-teal-500",
-                          "bg-gradient-to-r from-cyan-400 to-cyan-500",
-                        ];
-                        return (
-                          <div key={name} className="group">
-                            <div className="flex items-center gap-2 mb-1.5">
-                              <span className="w-4 h-4 rounded-full bg-gray-100 dark:bg-slate-700 text-gray-400 dark:text-gray-500 text-[10px] font-bold flex items-center justify-center shrink-0">{idx + 1}</span>
-                              <span className="text-xs font-medium text-gray-700 dark:text-gray-300 truncate flex-1">{name}</span>
-                              <span className="text-xs text-gray-400 dark:text-gray-500 shrink-0 tabular-nums">{pct}%</span>
-                              <span className="text-xs font-semibold text-gray-700 dark:text-gray-300 shrink-0 tabular-nums ml-1">{fmt(amount)}</span>
-                            </div>
-                            <div className="h-2 bg-gray-100 dark:bg-slate-700 rounded-full overflow-hidden ml-6">
-                              <div className={`h-full ${barColors[idx % barColors.length]} rounded-full transition-all duration-700 ease-out`} style={{ width: `${barPct}%` }} />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Row 2: Top Merchants by Spending */}
-              {merchantSpend.length > 0 && (() => {
-                const MERCHANT_COLORS = ["#003366", "#007A33", "#0ea5e9", "#8b5cf6", "#14b8a6", "#94a3b8"];
-                const merchantTotal = merchantSpend.reduce((s, m) => s + m.amount, 0);
-                return (
-                  <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 shadow-sm p-5">
-                    <div className="flex items-center justify-between mb-5">
-                      <div>
-                        <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">Top Merchants</p>
-                        <p className="text-xs text-gray-400 mt-0.5">Where your money goes — top 5 + everything else</p>
-                      </div>
-                      <span className="text-xs text-gray-400 dark:text-gray-500 tabular-nums">{fmt(merchantTotal)} total</span>
-                    </div>
-                    <div className="flex flex-col lg:flex-row gap-6 items-center">
-                      {/* Donut chart */}
-                      <div className="shrink-0">
-                        <ResponsiveContainer width={180} height={180}>
-                          <PieChart>
-                            <Pie
-                              data={merchantSpend}
-                              cx="50%"
-                              cy="50%"
-                              innerRadius={52}
-                              outerRadius={82}
-                              paddingAngle={2}
-                              dataKey="amount"
-                              stroke="none"
-                            >
-                              {merchantSpend.map((_, i) => (
-                                <Cell key={i} fill={MERCHANT_COLORS[i % MERCHANT_COLORS.length]} />
-                              ))}
-                            </Pie>
-                            <Tooltip
-                              formatter={(v: number) => [fmt(v), ""]}
-                              contentStyle={{ fontSize: 12, borderRadius: 10, border: "1px solid #e5e7eb", boxShadow: "0 4px 12px rgba(0,0,0,0.08)" }}
-                            />
-                          </PieChart>
-                        </ResponsiveContainer>
-                      </div>
-                      {/* Legend list */}
-                      <div className="flex-1 w-full space-y-2.5">
-                        {merchantSpend.map(({ name, amount }, idx) => {
-                          const pct = Math.round((amount / merchantTotal) * 100);
-                          const barPct = Math.round((amount / merchantSpend[0].amount) * 100);
-                          const isOther = name === "Everything Else";
-                          return (
-                            <div key={name}>
-                              <div className="flex items-center gap-2 mb-1">
-                                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: MERCHANT_COLORS[idx % MERCHANT_COLORS.length] }} />
-                                <span className={`text-xs font-medium truncate flex-1 ${isOther ? "text-gray-400 dark:text-gray-500 italic" : "text-gray-700 dark:text-gray-300"}`}>{name}</span>
-                                <span className="text-xs text-gray-400 dark:text-gray-500 tabular-nums shrink-0">{pct}%</span>
-                                <span className={`text-xs font-semibold tabular-nums shrink-0 ml-1 ${isOther ? "text-gray-400 dark:text-gray-500" : "text-gray-700 dark:text-gray-300"}`}>{fmt(amount)}</span>
-                              </div>
-                              <div className="h-1.5 bg-gray-100 dark:bg-slate-700 rounded-full overflow-hidden ml-4">
-                                <div
-                                  className="h-full rounded-full transition-all duration-700 ease-out"
-                                  style={{ width: `${barPct}%`, backgroundColor: MERCHANT_COLORS[idx % MERCHANT_COLORS.length], opacity: isOther ? 0.5 : 1 }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Row 3: Income & Spending by Person */}
-              {personBreakdown.length > 1 && (
-                <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 shadow-sm p-5">
-                  <div className="flex items-center justify-between mb-4">
-                    <div>
-                      <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">By Person</p>
-                      <p className="text-xs text-gray-400 mt-0.5">Who's earning and spending this period</p>
-                    </div>
-                    <div className="flex items-center gap-3 text-xs text-gray-500">
-                      <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-finance-500 inline-block" />Income</span>
-                      <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" />Expenses</span>
-                    </div>
-                  </div>
-                  <ResponsiveContainer width="100%" height={220}>
-                    <BarChart data={personBreakdown} barSize={28} barCategoryGap="25%">
-                      <CartesianGrid strokeDasharray="4 4" stroke="#e4e8ed" strokeOpacity={0.5} vertical={false} />
-                      <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#7a8fa6" }} axisLine={false} tickLine={false} />
-                      <YAxis tickFormatter={(v) => v >= 1000 ? `$${(v / 1000).toFixed(0)}k` : `$${v}`} width={42} tick={{ fontSize: 11, fill: "#7a8fa6" }} axisLine={false} tickLine={false} />
-                      <Tooltip formatter={(v: number, name: string) => [fmt(v), name.charAt(0).toUpperCase() + name.slice(1)]} contentStyle={{ fontSize: 12, borderRadius: 10, border: "1px solid #c8d2db", boxShadow: "0 4px 12px rgba(0,51,102,0.08)" }} cursor={{ fill: "rgba(0,51,102,0.03)" }} />
-                      <Bar dataKey="income"   name="income"   fill="#007A33" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="expenses" name="expenses" fill="#f43f5e" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                  <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-2">Joint/shared accounts are split proportionally by each person's income share.</p>
-                </div>
-              )}
-
+            <TransactionsCharts
+              monthlyTrend={monthlyTrend}
+              monthlyTrendAverages={monthlyTrendAverages}
+              categorySpend={categorySpend}
+              merchantSpend={merchantSpend}
+              personBreakdown={personBreakdown}
+              totalExpenses={totalExpenses}
+              fmt={fmt}
+              onMonthClick={drillIntoMonth}
+              onCategoryClick={toggleCategoryOnly}
+              onMerchantClick={(m) => patchFilters({ merchants: toggleIn(filters.merchants, m) })}
+              onPersonClick={(id) => patchFilters({ people: toggleIn(filters.people, id) })}
+              activeCategories={includeKeys}
+              activeMerchants={filters.merchants}
+              activePeople={filters.people}
+            />
+          )}
+          {showCharts && (
+            <div className="mt-4">
+              <RecurringPanel
+                charges={recurring}
+                fmt={fmt}
+                locale={locale}
+                onMerchantClick={(m) => patchFilters({ merchants: [m] })}
+              />
             </div>
           )}
         </div>
@@ -1912,7 +2182,7 @@ export default function TransactionsPage() {
           <select
             title="Date range"
             value={datePreset}
-            onChange={(e) => { setDatePreset(e.target.value); setDateFrom(""); setDateTo(""); }}
+            onChange={(e) => { drillFromRef.current = null; patchFilters({ datePreset: e.target.value, dateFrom: "", dateTo: "" }); }}
             className="border border-gray-200 dark:border-slate-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 md:w-44 bg-white dark:bg-slate-800 dark:text-gray-200"
           >
             {DATE_PRESETS.map((p) => (
@@ -1921,20 +2191,13 @@ export default function TransactionsPage() {
           </select>
         </div>
         <div className="flex flex-col md:flex-row gap-2.5">
-          <select
-            title="Filter by category"
-            value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
-            className="border border-gray-200 dark:border-slate-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 md:w-52 bg-white dark:bg-slate-800 dark:text-gray-200"
-          >
-            <option value="all">All Categories</option>
-            {TAXONOMY.map((t) => (
-              <option key={t.category} value={t.category}>{t.category}</option>
-            ))}
-            {customTaxonomy.map((t) => (
-              <option key={t.category} value={t.category}>{t.category}</option>
-            ))}
-          </select>
+          <CategoryFilter
+            options={categoryOptions}
+            filter={categoryFilter}
+            onFilterChange={setCategoryFilter}
+            reportTypeOf={reportTypeOfKey}
+            onReportTypeChange={handleReportTypeChange}
+          />
           <select
             title="Filter by account"
             value={selectedAccount}
@@ -1948,23 +2211,64 @@ export default function TransactionsPage() {
               </option>
             ))}
           </select>
+          <MultiSelectFilter
+            label="Merchants"
+            options={merchantOptions}
+            selected={filters.merchants}
+            onChange={(merchants) => patchFilters({ merchants })}
+            searchPlaceholder="Search merchants…"
+          />
+          {members.length > 1 && (
+            <MultiSelectFilter
+              label="People"
+              options={peopleOptions}
+              selected={filters.people}
+              onChange={(people) => patchFilters({ people })}
+              searchPlaceholder="Search people…"
+            />
+          )}
+          <select
+            title="Income or expenses"
+            value={filters.direction}
+            onChange={(e) => patchFilters({ direction: e.target.value as TxnFilters["direction"] })}
+            className="border border-gray-200 dark:border-slate-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 md:w-36 bg-white dark:bg-slate-800 dark:text-gray-200"
+          >
+            <option value="all">In &amp; out</option>
+            <option value="expense">Expenses only</option>
+            <option value="income">Income only</option>
+          </select>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="number" inputMode="decimal" min="0" placeholder="Min $" title="Minimum amount"
+              value={filters.amountMin}
+              onChange={(e) => patchFilters({ amountMin: e.target.value })}
+              className="w-24 border border-gray-200 dark:border-slate-600 rounded-lg px-2.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-800 dark:text-gray-200"
+            />
+            <span className="text-gray-400 text-xs">–</span>
+            <input
+              type="number" inputMode="decimal" min="0" placeholder="Max $" title="Maximum amount"
+              value={filters.amountMax}
+              onChange={(e) => patchFilters({ amountMax: e.target.value })}
+              className="w-24 border border-gray-200 dark:border-slate-600 rounded-lg px-2.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-800 dark:text-gray-200"
+            />
+          </div>
           {datePreset === "custom" && (
             <>
               <div className="flex items-center gap-2">
                 <label className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">From</label>
-                <input type="date" title="Start date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)}
+                <input type="date" title="Start date" value={dateFrom} onChange={(e) => patchFilters({ dateFrom: e.target.value })}
                   className="border border-gray-200 dark:border-slate-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-800 dark:text-gray-200" />
               </div>
               <div className="flex items-center gap-2">
                 <label className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">To</label>
-                <input type="date" title="End date" value={dateTo} onChange={(e) => setDateTo(e.target.value)}
+                <input type="date" title="End date" value={dateTo} onChange={(e) => patchFilters({ dateTo: e.target.value })}
                   className="border border-gray-200 dark:border-slate-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-800 dark:text-gray-200" />
               </div>
             </>
           )}
           <button
             type="button"
-            onClick={() => setShowIgnored((v) => !v)}
+            onClick={() => patchFilters({ showIgnored: !showIgnored })}
             className={`text-xs px-3 py-2 rounded-lg border transition whitespace-nowrap ${
               showIgnored
                 ? "bg-orange-100 dark:bg-orange-900/30 border-orange-300 dark:border-orange-700 text-orange-700 dark:text-orange-400"
@@ -1975,6 +2279,76 @@ export default function TransactionsPage() {
             {showIgnored ? "Hide Ignored" : "Show Ignored"}
           </button>
         </div>
+
+        {/* Quick toggles */}
+        <div className="flex flex-wrap items-center gap-2 mt-2.5">
+          <span className="text-[11px] text-gray-400 dark:text-gray-500 mr-1">Quick hide:</span>
+          {([
+            ["Transfers", "hideTransfers"],
+            ["Savings & investing", "hideSavings"],
+            ["Business", "hideBusiness"],
+          ] as const).map(([label, key]) => [label, key, filters[key]] as const).map(([label, key, on]) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => patchFilters({ [key]: !on })}
+              aria-pressed={on}
+              className={`text-xs px-2.5 py-1 rounded-full border transition ${
+                on
+                  ? "bg-gray-800 border-gray-800 text-white dark:bg-gray-200 dark:border-gray-200 dark:text-gray-900"
+                  : "border-gray-200 dark:border-slate-600 text-gray-500 dark:text-gray-400 hover:bg-white dark:hover:bg-slate-700"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          {loans.length > 0 && (
+            <label className="ml-auto flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400 cursor-pointer" title="Count only estimated interest + escrow of loan payments as spending; principal goes to Saved & Invested">
+              <input
+                type="checkbox"
+                checked={filters.splitLoans}
+                onChange={(e) => patchFilters({ splitLoans: e.target.checked })}
+                className="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              />
+              Split loan payments (interest vs principal)
+            </label>
+          )}
+        </div>
+
+        {/* Active filter chips */}
+        {activeChips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 mt-2.5 pt-2.5 border-t border-gray-100 dark:border-slate-700">
+            {activeChips.map((chip) => (
+              <span
+                key={chip.key}
+                className={`inline-flex items-center gap-1 text-xs pl-2.5 pr-1 py-0.5 rounded-full border ${
+                  chip.tone === "include"
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-900/30 dark:border-emerald-800 dark:text-emerald-300"
+                    : chip.tone === "exclude"
+                      ? "bg-red-50 border-red-200 text-red-800 dark:bg-red-900/30 dark:border-red-800 dark:text-red-300"
+                      : "bg-white border-gray-200 text-gray-700 dark:bg-slate-800 dark:border-slate-600 dark:text-gray-300"
+                }`}
+              >
+                <span className="max-w-[16rem] truncate">{chip.label}</span>
+                <button
+                  type="button"
+                  onClick={chip.onRemove}
+                  title="Remove filter"
+                  className="w-4 h-4 rounded-full flex items-center justify-center opacity-60 hover:opacity-100"
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="text-xs text-gray-500 hover:text-gray-800 dark:hover:text-gray-200 underline underline-offset-2 ml-1"
+            >
+              Clear all
+            </button>
+          </div>
+        )}
       </div>
 
       {error && <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg px-4 py-3 mb-4">{error}</div>}
@@ -2098,6 +2472,14 @@ export default function TransactionsPage() {
                   </td>
                   <td className={`px-5 py-3.5 text-sm font-bold text-right whitespace-nowrap tabular-nums ${isExpense ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`}>
                     {display}
+                    {loanSplits.has(txn.id) && (() => {
+                      const sp = loanSplits.get(txn.id)!;
+                      return (
+                        <p className="text-[10px] font-normal text-gray-400 dark:text-gray-500 mt-0.5" title={`Estimated from the ${sp.lender} loan's amortization schedule`}>
+                          Interest {fmt(sp.interest)}{sp.escrow > 0 ? ` · Escrow ${fmt(sp.escrow)}` : ""} · Principal {fmt(sp.principal)}
+                        </p>
+                      );
+                    })()}
                   </td>
                   <td className="px-5 py-3.5 text-right">
                     <div className="flex items-center justify-end gap-1.5 opacity-0 group-hover:opacity-100 transition">

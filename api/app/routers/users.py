@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 from app.models.user import Household, HouseholdCountryProfile, User
 from app.schemas.user import (
     ActiveCountryUpdate,
+    CategoryReportTypes,
     CountryProfile,
     CountryProfileCreate,
     HouseholdMemberCreate,
@@ -20,6 +21,7 @@ from app.schemas.user import (
     HouseholdSettings,
     HouseholdSettingsUpdate,
     NotificationPreferences,
+    SavedTransactionViews,
     UserPasswordChange,
     UserProfileUpdate,
     UserResponse,
@@ -82,6 +84,25 @@ async def change_password(
     user.hashed_password = hash_password(payload.new_password)
     user.updated_at = datetime.now(timezone.utc)
     await db.commit()
+
+
+# ─── Saved transaction views ──────────────────────────────────────────────────
+
+@router.get("/me/transaction-views", response_model=SavedTransactionViews)
+async def get_transaction_views(user: User = Depends(get_current_user)):
+    return SavedTransactionViews(views=user.transaction_views or [])
+
+
+@router.put("/me/transaction-views", response_model=SavedTransactionViews)
+async def replace_transaction_views(
+    payload: SavedTransactionViews,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    user.transaction_views = [v.model_dump() for v in payload.views]
+    user.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    return SavedTransactionViews(views=user.transaction_views)
 
 
 # ─── Notification preferences ─────────────────────────────────────────────────
@@ -216,6 +237,33 @@ async def switch_active_country(
     )
     household = result2.scalar_one()
     return await _load_household_settings(household)
+
+
+@router.get("/household/category-report-types", response_model=CategoryReportTypes)
+async def get_category_report_types(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the household's category → report type overrides."""
+    household = await db.get(Household, user.household_id)
+    if not household:
+        raise HTTPException(status_code=404, detail="Household not found")
+    return CategoryReportTypes(types=household.category_report_types or {})
+
+
+@router.put("/household/category-report-types", response_model=CategoryReportTypes)
+async def replace_category_report_types(
+    payload: CategoryReportTypes,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Replace the household's category → report type overrides (any member)."""
+    household = await db.get(Household, user.household_id)
+    if not household:
+        raise HTTPException(status_code=404, detail="Household not found")
+    household.category_report_types = payload.types
+    await db.commit()
+    return CategoryReportTypes(types=household.category_report_types)
 
 
 @router.get("/household/country-profiles", response_model=list[CountryProfile])

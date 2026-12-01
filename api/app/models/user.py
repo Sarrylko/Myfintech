@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import Boolean, DateTime, Integer, String, ForeignKey, text, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -23,6 +23,11 @@ class Household(Base):
     price_refresh_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_price_refresh_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # Category string ("Group" or "Group > Item") → how it counts in reports:
+    # "cashflow" (income/expense by sign), "transfer" (excluded), "savings".
+    category_report_types: Mapped[dict] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -82,6 +87,11 @@ class User(Base):
     notif_transaction_alerts: Mapped[bool] = mapped_column(Boolean, default=True)
     notif_account_health: Mapped[bool] = mapped_column(Boolean, default=True)
     notif_gmail_alerts: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Saved Transactions-page filter views: [{"id", "name", "query"}], where
+    # query is the page's URL query string
+    transaction_views: Mapped[list] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     household_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("households.id")
     )

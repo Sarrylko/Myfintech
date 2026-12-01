@@ -34,6 +34,7 @@ from app.models.property_details import Loan, PropertyCost
 from app.models.rental import Lease, Unit
 from app.models.retirement import RetirementProfile
 from app.models.user import User
+from app.services import tax_tables
 from app.schemas.retirement import (
     IncomeSource,
     RetirementAccountInfo,
@@ -62,46 +63,15 @@ RETIREMENT_SUBTYPES = TAX_DEFERRED_SUBTYPES | TAX_EXEMPT_SUBTYPES
 
 SAFE_WITHDRAWAL_RATE = 0.04
 
-# ── 2024 Federal income tax brackets ────────────────────────────────────────
-_BRACKETS_MFJ: list[tuple[float, float]] = [
-    (23_200,   0.10),
-    (94_300,   0.12),
-    (201_050,  0.22),
-    (383_900,  0.24),
-    (487_450,  0.32),
-    (731_200,  0.35),
-    (float("inf"), 0.37),
-]
-_BRACKETS_SINGLE: list[tuple[float, float]] = [
-    (11_600,   0.10),
-    (47_150,   0.12),
-    (100_525,  0.22),
-    (191_950,  0.24),
-    (243_725,  0.32),
-    (365_600,  0.35),
-    (float("inf"), 0.37),
-]
-_STANDARD_DEDUCTION_MFJ = 29_200.0
-_STANDARD_DEDUCTION_SINGLE = 14_600.0
-_EXTRA_DEDUCTION_65 = 1_550.0
-
-# Default state tax rate used when state is unknown
-_STATE_TAX_RATE_DEFAULT = 0.05
-
-# Per-state income tax rates (2024, top marginal / flat rate)
-_STATE_TAX_RATES: dict[str, float] = {
-    "AL": 0.050, "AK": 0.000, "AZ": 0.025, "AR": 0.047, "CA": 0.093,
-    "CO": 0.044, "CT": 0.065, "DE": 0.066, "FL": 0.000, "GA": 0.055,
-    "HI": 0.110, "ID": 0.058, "IL": 0.0495, "IN": 0.0305, "IA": 0.060,
-    "KS": 0.057, "KY": 0.045, "LA": 0.042, "ME": 0.075, "MD": 0.0575,
-    "MA": 0.050, "MI": 0.0425, "MN": 0.0985, "MS": 0.047, "MO": 0.048,
-    "MT": 0.069, "NE": 0.0684, "NV": 0.000, "NH": 0.000, "NJ": 0.1075,
-    "NM": 0.059, "NY": 0.0685, "NC": 0.045, "ND": 0.025, "OH": 0.035,
-    "OK": 0.0475, "OR": 0.099, "PA": 0.0307, "RI": 0.0599, "SC": 0.065,
-    "SD": 0.000, "TN": 0.000, "TX": 0.000, "UT": 0.0485, "VT": 0.0875,
-    "VA": 0.0575, "WA": 0.000, "WV": 0.065, "WI": 0.0765, "WY": 0.000,
-    "DC": 0.0895,
-}
+# Federal brackets and state rates are shared with the Tax Center (services/tax_tables)
+_TAX_YEAR = tax_tables.table_for(tax_tables.LATEST_YEAR)
+_BRACKETS_MFJ = _TAX_YEAR.brackets["mfj"]
+_BRACKETS_SINGLE = _TAX_YEAR.brackets["single"]
+_STANDARD_DEDUCTION_MFJ = float(_TAX_YEAR.standard_deduction["mfj"])
+_STANDARD_DEDUCTION_SINGLE = float(_TAX_YEAR.standard_deduction["single"])
+_EXTRA_DEDUCTION_65 = float(_TAX_YEAR.additional_65["mfj"])
+_STATE_TAX_RATE_DEFAULT = tax_tables.STATE_TAX_RATE_DEFAULT
+_STATE_TAX_RATES = tax_tables.STATE_TAX_RATES
 
 # States that exempt Social Security income from state income tax (41 states + DC)
 _SS_EXEMPT_STATES: frozenset[str] = frozenset({
@@ -135,6 +105,7 @@ _FIDELITY_BENCHMARKS: list[tuple[int, int]] = [
 _MC_SIMULATIONS = 500
 _MC_SIGMA = 0.12        # ~12% annual volatility for balanced 60/40 portfolio
 _MC_SEED = 42
+_MC_CONFIDENT_PCT = 85.0  # success rate treated as "on track" (sustainable-income solver target)
 
 # Social Security full retirement age (for those born 1943+)
 _SS_FULL_RETIREMENT_AGE = 67
@@ -157,17 +128,7 @@ _HEALTHCARE_EXPENSE_FRACTION = 0.15
 # ─── Tax helpers ────────────────────────────────────────────────────────────
 
 def _federal_tax(taxable_income: float, married: bool) -> float:
-    brackets = _BRACKETS_MFJ if married else _BRACKETS_SINGLE
-    tax = 0.0
-    prev = 0.0
-    income = max(0.0, taxable_income)
-    for cap, rate in brackets:
-        if income <= prev:
-            break
-        taxable_slice = min(income, cap) - prev
-        tax += taxable_slice * rate
-        prev = cap
-    return tax
+    return tax_tables.bracket_tax(taxable_income, _BRACKETS_MFJ if married else _BRACKETS_SINGLE)
 
 
 def _ss_taxable_fraction(ss_income: float, other_income: float, married: bool) -> float:
@@ -193,7 +154,7 @@ def _calc_taxes(
     spouse_age: int | None,
     state_abbr: str | None = None,
 ) -> float:
-    """Estimate total income taxes (federal + state) using 2024 brackets."""
+    """Estimate total income taxes (federal + state) using the latest brackets."""
     std_deduction = _STANDARD_DEDUCTION_MFJ if married else _STANDARD_DEDUCTION_SINGLE
     if age >= 65:
         std_deduction += _EXTRA_DEDUCTION_65
@@ -227,10 +188,15 @@ def _monte_carlo_probability(
     inflation_rate: float,
     desired_annual_income: float,
     life_years_in_retirement: int,
+    guaranteed_income: list[tuple[int, float]] | None = None,
 ) -> float:
     """
     Monte Carlo probability of success (portfolio survival through retirement).
     Works in real (inflation-adjusted) dollars with fixed seed for reproducibility.
+
+    guaranteed_income: (retirement_year_offset, annual_real_amount) pairs, e.g. Social
+    Security starting 12 years into retirement. Each year the portfolio only funds the
+    part of desired income those sources don't cover.
     """
     if desired_annual_income <= 0 or life_years_in_retirement <= 0:
         return 99.0
@@ -238,6 +204,10 @@ def _monte_carlo_probability(
         return 1.0
 
     r_real = max(0.001, base_return - inflation_rate)
+    withdrawals = [
+        max(0.0, desired_annual_income - sum(amt for start, amt in (guaranteed_income or []) if k >= start))
+        for k in range(life_years_in_retirement)
+    ]
     rng = random.Random(_MC_SEED)
     successes = 0
 
@@ -249,9 +219,9 @@ def _monte_carlo_probability(
             portfolio = max(0.0, (portfolio + annual_contribution) * (1 + r_sim))
         # Distribution phase (constant real withdrawal each year)
         survived = True
-        for _ in range(life_years_in_retirement):
+        for k in range(life_years_in_retirement):
             r_sim = rng.gauss(r_real, _MC_SIGMA)
-            portfolio = portfolio * (1 + r_sim) - desired_annual_income
+            portfolio = portfolio * (1 + r_sim) - withdrawals[k]
             if portfolio <= 0:
                 survived = False
                 break
@@ -259,6 +229,20 @@ def _monte_carlo_probability(
             successes += 1
 
     return round(successes / _MC_SIMULATIONS * 100, 1)
+
+
+def _sustainable_income(confidence_pct: float, ceiling: float, **mc_kwargs) -> float:
+    """Highest desired annual income (real $) whose Monte Carlo success >= confidence_pct."""
+    lo, hi = 0.0, max(ceiling, 1.0)
+    while _monte_carlo_probability(desired_annual_income=hi, **mc_kwargs) >= confidence_pct and hi < 1e8:
+        lo, hi = hi, hi * 2
+    for _ in range(12):
+        mid = (lo + hi) / 2
+        if _monte_carlo_probability(desired_annual_income=mid, **mc_kwargs) >= confidence_pct:
+            lo = mid
+        else:
+            hi = mid
+    return lo
 
 
 # ─── Social Security delay credits ──────────────────────────────────────────
@@ -873,10 +857,16 @@ async def get_retirement_projection(
     s_opt = s_base = s_pess = retirement_assets
     scenario_projections: list[ScenarioProjection] = []
     yearly_projections: list[YearlyProjection] = []
+    target_nominal = target * (1 + inflation_r) ** n
     for i in range(n + 1):
         inf_factor = (1 + inflation_r) ** i
         age_i = current_age + i
-        req_i = (target / n * i) if n > 0 else target
+        # On-pace balance: what you'd need today-of-year-i so planned contributions
+        # at the expected return land exactly on the target at retirement.
+        m = n - i
+        growth = (1 + r) ** m
+        contrib_fv = annual_contribution * ((growth - 1) / r * (1 + r)) if r > 0 else annual_contribution * m
+        req_i = max(0.0, (target_nominal - contrib_fv) / growth) / inf_factor
         scenario_projections.append(ScenarioProjection(
             year=current_year + i,
             age=age_i,
@@ -911,15 +901,37 @@ async def get_retirement_projection(
         spouse_life_years = max(1, profile.spouse_life_expectancy_age - profile.spouse_retirement_age)
         life_years_in_retirement = max(life_years_in_retirement, spouse_life_years)
 
-    probability = _monte_carlo_probability(
+    # Social Security (estimates are monthly at FRA) + rental offset portfolio withdrawals
+    ss_monthly_base = float(profile.social_security_estimate or 0)
+    ss_adjusted = _apply_ss_delay_credits(ss_monthly_base, profile.social_security_start_age) * 12
+    ss_start_age = profile.social_security_start_age or max(62, profile.retirement_age)
+    guaranteed_income: list[tuple[int, float]] = []
+    if ss_adjusted > 0:
+        guaranteed_income.append((ss_start_age - profile.retirement_age, ss_adjusted))
+    spouse_ss_adjusted = 0.0
+    if profile.include_spouse and profile.spouse_social_security_estimate:
+        spouse_ss_adjusted = _apply_ss_delay_credits(
+            float(profile.spouse_social_security_estimate), profile.spouse_social_security_start_age
+        ) * 12
+        if spouse_ss_adjusted > 0 and profile.spouse_birth_year:
+            spouse_ss_start = profile.spouse_social_security_start_age or max(62, profile.spouse_retirement_age or 65)
+            spouse_age_at_retirement = profile.retirement_age - (profile.spouse_birth_year - profile.birth_year)
+            guaranteed_income.append((spouse_ss_start - spouse_age_at_retirement, spouse_ss_adjusted))
+    if rental_income > 0:
+        guaranteed_income.append((0, rental_income))
+
+    mc_kwargs = dict(
         starting_assets=retirement_assets,
         annual_contribution=annual_contribution,
         years_to_retirement=n,
         base_return=r,
         inflation_rate=inflation_r,
-        desired_annual_income=desired_income,
         life_years_in_retirement=life_years_in_retirement,
+        guaranteed_income=guaranteed_income,
     )
+    probability = _monte_carlo_probability(desired_annual_income=desired_income, **mc_kwargs)
+    # ~15 simulation runs; keep them off the event loop
+    sustainable_income = await asyncio.to_thread(_sustainable_income, _MC_CONFIDENT_PCT, desired_income, **mc_kwargs)
 
     # Required extra annual saving
     r_base_real = (1 + r) / (1 + inflation_r) - 1
@@ -939,24 +951,18 @@ async def get_retirement_projection(
         source_type="portfolio",
     ))
 
-    # Apply SS delay credits for income source display
-    ss_monthly_base = float(profile.social_security_estimate or 0)
-    ss_adjusted = _apply_ss_delay_credits(ss_monthly_base, profile.social_security_start_age)
     if ss_adjusted > 0:
         income_sources.append(IncomeSource(
             label="Social Security",
             annual_amount=round(ss_adjusted, 2),
             source_type="social_security",
         ))
-    if profile.include_spouse and profile.spouse_social_security_estimate:
-        spouse_ss_base = float(profile.spouse_social_security_estimate)
-        spouse_ss_adjusted = _apply_ss_delay_credits(spouse_ss_base, profile.spouse_social_security_start_age)
-        if spouse_ss_adjusted > 0:
-            income_sources.append(IncomeSource(
-                label="Spouse Social Security",
-                annual_amount=round(spouse_ss_adjusted, 2),
-                source_type="social_security",
-            ))
+    if spouse_ss_adjusted > 0:
+        income_sources.append(IncomeSource(
+            label="Spouse Social Security",
+            annual_amount=round(spouse_ss_adjusted, 2),
+            source_type="social_security",
+        ))
 
     if rental_income > 0:
         income_sources.append(IncomeSource(
@@ -1060,6 +1066,9 @@ async def get_retirement_projection(
         on_track_pct=round(on_track_pct, 1),
         probability_of_success=round(probability, 1),
         probability_method="monte_carlo",
+        sustainable_annual_income=round(sustainable_income, 2),
+        sustainable_confidence_pct=_MC_CONFIDENT_PCT,
+        life_years_in_retirement=life_years_in_retirement,
         tax_deferred_balance=round(tax_deferred_balance, 2),
         taxable_investment_balance=round(taxable_investment_balance, 2),
         tax_exempt_balance=round(tax_exempt_balance, 2),

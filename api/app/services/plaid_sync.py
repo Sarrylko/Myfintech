@@ -6,7 +6,7 @@ both the FastAPI router (async) and the Celery beat task (via asyncio.run).
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import create_engine, select
@@ -15,15 +15,55 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.security import decrypt_value
-from app.models.account import Account, PlaidItem, Transaction
+from app.models.account import Account, PlaidItem, Transaction, TransactionReceipt
 from app.models.property_details import Loan
 from app.models.rule import CategorizationRule
+from app.services.category_map import map_legacy_category
 from app.worker import celery_app
 
 logger = logging.getLogger(__name__)
 
 
 # ── Plaid client builder ────────────────────────────────────────────────────────
+
+# Plaid's legacy "Transfer > X" subcategories → the app's "Transfers > X"
+# taxonomy (frontend TAXONOMY). Keep in sync with migration ak1kl2mn3op4.
+_TRANSFER_SUBCATEGORIES = {
+    "credit card payment": "Credit Card Payment",
+    "internal account transfer": "Internal Transfer",
+    "wire": "Wire Transfer",
+    "loan payment": "Loan Payment",
+    "debit": "Account Transfer",
+    "credit": "Account Transfer",
+    "deposit": "Account Transfer",
+    "withdrawal": "Account Transfer",
+    "third party": "Account Transfer",
+}
+
+
+def normalize_plaid_category(plaid_cat: str | None, account_type: str | None) -> str | None:
+    """Map a raw Plaid "Group > Sub" category onto the app's taxonomy.
+
+    All transfer-like categories land under "Transfers > …" so the UI shows a
+    single Transfers group. Payroll deposits Plaid labels as transfers are
+    salary, except on loan accounts where they are the loan payment arriving.
+    """
+    if not plaid_cat:
+        return plaid_cat
+    lower = plaid_cat.lower()
+    if lower.startswith("payment > credit"):
+        return "Transfers > Credit Card Payment"
+    if lower.startswith("payment > loan"):
+        return "Transfers > Loan Payment"
+    if lower.startswith("transfer > payroll"):
+        return "Transfers > Loan Payment" if account_type == "loan" else "Income > Salary"
+    if lower.startswith("transfer"):
+        _, _, sub = plaid_cat.partition(" > ")
+        if not sub:
+            return "Transfers"
+        return f"Transfers > {_TRANSFER_SUBCATEGORIES.get(sub.strip().lower(), sub.strip())}"
+    return map_legacy_category(plaid_cat)
+
 
 def build_plaid_client():
     if not settings.plaid_client_id or not settings.plaid_secret:
@@ -65,6 +105,26 @@ def _map_plaid_investment_type(ptype, psubtype) -> str:
     return "other"
 
 
+def _plaid_asset_class(sec) -> str | None:
+    """Map a Plaid security's type to our holding asset_class
+    (equity, etf, mutual_fund, fixed_income, cash, crypto, derivative, other).
+    The investments page classifies allocation from this; crypto also routes
+    the holding to CoinGecko pricing."""
+    if sec is None:
+        return None
+    if getattr(sec, "is_cash_equivalent", False):
+        return "cash"
+    raw = getattr(sec, "type", None)
+    t = (raw.value if hasattr(raw, "value") else str(raw or "")).lower().strip()
+    if not t:
+        return None
+    return {
+        "cryptocurrency": "crypto",
+        "fixed income": "fixed_income",
+        "mutual fund": "mutual_fund",
+    }.get(t, t.replace(" ", "_"))[:20]
+
+
 async def sync_plaid_item(item: PlaidItem, db: AsyncSession) -> dict:
     """Pull accounts, holdings, and new transactions from Plaid and upsert into DB."""
     from plaid.model.accounts_get_request import AccountsGetRequest
@@ -89,12 +149,14 @@ async def sync_plaid_item(item: PlaidItem, db: AsyncSession) -> dict:
         if acct:
             acct.current_balance = curr_bal
             acct.available_balance = avail_bal
+            acct.balance_updated_at = datetime.now(timezone.utc)
             if not acct.institution_name:
                 acct.institution_name = item.institution_name
             if curr_bal is not None:
                 linked_loans = await db.execute(select(Loan).where(Loan.account_id == acct.id))
                 for loan in linked_loans.scalars().all():
                     loan.current_balance = curr_bal
+                    loan.balance_as_of = date.today()
         else:
             type_str = pa.type.value if hasattr(pa.type, "value") else str(pa.type)
             sub_str = pa.subtype.value if pa.subtype and hasattr(pa.subtype, "value") else (str(pa.subtype) if pa.subtype else None)
@@ -110,6 +172,7 @@ async def sync_plaid_item(item: PlaidItem, db: AsyncSession) -> dict:
                 mask=pa.mask,
                 current_balance=curr_bal,
                 available_balance=avail_bal,
+                balance_updated_at=datetime.now(timezone.utc),
                 currency_code=pa.balances.iso_currency_code or "USD",
             )
             db.add(acct)
@@ -155,6 +218,7 @@ async def sync_plaid_item(item: PlaidItem, db: AsyncSession) -> dict:
                 quantity=Decimal(str(ph.quantity)),
                 cost_basis=Decimal(str(ph.cost_basis)) if ph.cost_basis is not None else None,
                 current_value=Decimal(str(ph.institution_value)) if ph.institution_value is not None else None,
+                asset_class=_plaid_asset_class(sec),
                 as_of_date=datetime.now(timezone.utc),
             ))
     except Exception:
@@ -306,12 +370,7 @@ async def sync_plaid_item(item: PlaidItem, db: AsyncSession) -> dict:
                 plaid_category_id=pt.category_id,
             )
 
-            if plaid_cat and plaid_cat.lower().startswith("transfer"):
-                txn.plaid_category = plaid_cat
-            elif plaid_cat and plaid_cat.lower().startswith("payment > credit"):
-                txn.plaid_category = "Transfer > Credit Card Payment"
-            elif plaid_cat and plaid_cat.lower().startswith("payment > loan"):
-                txn.plaid_category = "Transfer > Loan Payment"
+            txn.plaid_category = normalize_plaid_category(plaid_cat, acct.type)
 
             matched = False
             if rules:
@@ -321,8 +380,49 @@ async def sync_plaid_item(item: PlaidItem, db: AsyncSession) -> dict:
             if not matched and not txn.plaid_category:
                 txn.plaid_category = "Uncategorized"
 
+            # A posted transaction replacing a pending one keeps the user's edits
+            if pt.pending_transaction_id:
+                prev = (await db.execute(
+                    select(Transaction).where(Transaction.plaid_transaction_id == pt.pending_transaction_id)
+                )).scalar_one_or_none()
+                if prev is not None:
+                    if prev.is_manual_category:
+                        txn.plaid_category = prev.plaid_category
+                        txn.is_manual_category = True
+                    txn.notes = prev.notes
+
             db.add(txn)
             added_count += 1
+
+        # Plaid revises transactions (e.g. a pending amount settling differently)
+        for pt in sync_resp.modified:
+            row = (await db.execute(
+                select(Transaction).where(Transaction.plaid_transaction_id == pt.transaction_id)
+            )).scalar_one_or_none()
+            if row is None:
+                continue
+            row.amount = Decimal(str(pt.amount))
+            row.date = datetime(pt.date.year, pt.date.month, pt.date.day, tzinfo=timezone.utc)
+            row.name = pt.name
+            row.merchant_name = pt.merchant_name
+            row.pending = pt.pending
+
+        # ...and removes them — chiefly pending charges once their posted
+        # version arrives (as a new transaction above). Without this every
+        # pending charge lingered next to its posted copy.
+        for removed in sync_resp.removed:
+            row = (await db.execute(
+                select(Transaction).where(Transaction.plaid_transaction_id == removed.transaction_id)
+            )).scalar_one_or_none()
+            if row is None:
+                continue
+            has_receipt = (await db.execute(
+                select(TransactionReceipt.id).where(TransactionReceipt.transaction_id == row.id)
+            )).first() is not None
+            if row.has_splits or has_receipt or row.notes or row.is_manual_category:
+                row.is_ignored = True  # keep the user's attachments; just hide it
+            else:
+                await db.delete(row)
 
         cursor = sync_resp.next_cursor
         has_more = sync_resp.has_more
