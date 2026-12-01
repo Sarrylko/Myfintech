@@ -19,3 +19,11 @@ def test_accounts_refresh_in_the_morning():
 def test_morning_order():
     assert (_minutes("sync-transactions-daily") < _minutes("sync-snaptrade-connections-daily")
             < _minutes("net-worth-snapshot-daily") < _minutes("categorize-daily"))
+
+
+def test_worker_queue_library_loads():
+    """The worker crash-looped once when an image rebuild pulled a kombu that needs a newer redis-py.
+    Creating the transport runs that version check (it doesn't connect)."""
+    from kombu import Connection
+
+    assert Connection("redis://localhost:6399/0").transport is not None
