@@ -459,6 +459,8 @@ async def _owner_statement(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._D
         raise IntakeError("No property lines found on the statement")
 
     items, skipped, checks, touched = [], [], [], []
+    used_payments: set[uuid.UUID] = set()
+    used_expenses: set[uuid.UUID] = set()
     for sec in sections:
         prop = _match_property(sec.get("address"), props)
         if prop is None and len(sections) == 1:
@@ -474,22 +476,25 @@ async def _owner_statement(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._D
         lines = sec.get("lines") or []
 
         # Do the lines add up to the statement's own totals?
-        inc = sum((_num(x.get("amount")) or Decimal(0)) for x in lines if x.get("kind") in INCOME_KINDS)
-        exp = sum((_num(x.get("amount")) or Decimal(0)) for x in lines
-                  if x.get("kind") not in INCOME_KINDS and x.get("kind") != "owner_payout")
-        for label, got, want in (("income", inc, _num(sec.get("total_income"))),
-                                 ("expenses", exp, _num(sec.get("total_expenses")))):
-            if want is not None:
-                ok = abs(got - want) <= Decimal("1.00")
-                checks.append(_check(f"{label}_{prop.address}", ok,
-                                     f"{prop.address}: {label} lines {'add up to' if ok else 'do not add up to'} the "
-                                     f"statement total ({_m(got)} vs {_m(want)})"))
-        payout = _num(sec.get("owner_payout"))
-        if payout is not None:
-            ok = abs((inc - exp) - payout) <= Decimal("1.00")
-            checks.append(_check(f"payout_{prop.address}", ok,
-                                 f"{prop.address}: income minus expenses {'matches' if ok else 'is off from'} the "
-                                 f"payout ({_m(inc - exp)} vs {_m(payout)}); a reserve or carried balance can explain a gap"))
+        def total(kinds) -> Decimal:
+            return sum((_num(x.get("amount")) or Decimal(0)) for x in lines if kinds(x.get("kind")))
+
+        inc = total(lambda k: k in INCOME_KINDS)
+        exp = total(lambda k: k not in INCOME_KINDS and k != "owner_payout")
+        paid_out = total(lambda k: k == "owner_payout")
+        want_inc, want_exp = _num(sec.get("total_income")), _num(sec.get("total_expenses"))
+        if want_inc is not None:
+            ok = abs(inc - want_inc) <= Decimal("1.00")
+            checks.append(_check(f"income_{prop.address}", ok,
+                                 f"{prop.address}: income lines {'add up to' if ok else 'do not add up to'} the "
+                                 f"statement total ({_m(inc)} vs {_m(want_inc)})"))
+        if want_exp is not None:
+            # Some statements count payouts to the owner as disbursements, some don't
+            ok = min(abs(exp - want_exp), abs(exp + paid_out - want_exp)) <= Decimal("1.00")
+            checks.append(_check(f"expenses_{prop.address}", ok,
+                                 f"{prop.address}: expense lines {'add up to' if ok else 'do not add up to'} the "
+                                 f"statement total ({_m(exp)}" + (f", {_m(exp + paid_out)} with payouts" if paid_out else "")
+                                 + f" vs {_m(want_exp)})"))
 
         leases = await _leases_on(db, prop.id)
         for x in lines:
@@ -504,15 +509,17 @@ async def _owner_statement(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._D
                 continue
             lo, hi = when - timedelta(days=MATCH_DAYS), when + timedelta(days=MATCH_DAYS)
             if kind == "rent":
+                dup = (await db.execute(select(Payment).where(
+                    Payment.lease_id.in_([lz.id for lz, _ in leases] or [uuid.uuid4()]), Payment.amount == amount,
+                    Payment.payment_date.between(lo, hi), Payment.id.notin_(used_payments or [uuid.uuid4()])))
+                ).scalars().first()
+                if dup:
+                    used_payments.add(dup.id)   # one recorded payment can only match one statement line
+                    skipped.append({"line": label, "reason": f"Already recorded (payment on {dup.payment_date})"})
+                    continue
                 lease = _pick_lease(leases, when, x.get("tenant"))
                 if lease is None:
                     skipped.append({"line": label, "reason": "Couldn't tell which lease this rent belongs to"})
-                    continue
-                dup = (await db.execute(select(Payment).where(
-                    Payment.lease_id == lease.id, Payment.amount == amount,
-                    Payment.payment_date.between(lo, hi)))).scalars().first()
-                if dup:
-                    skipped.append({"line": label, "reason": f"Already recorded (payment on {dup.payment_date})"})
                     continue
                 items.append({"action_type": "lease.payment.add", "label": f"Rent {_m(amount)} on {when} — {prop.address}",
                               "payload": {"lease_id": str(lease.id), "payment_date": when.isoformat(),
@@ -521,8 +528,10 @@ async def _owner_statement(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._D
             elif kind in EXPENSE_TO_CATEGORY:
                 dup = (await db.execute(select(MaintenanceExpense).where(
                     MaintenanceExpense.property_id == prop.id, MaintenanceExpense.amount == amount,
-                    MaintenanceExpense.expense_date.between(lo, hi)))).scalars().first()
+                    MaintenanceExpense.expense_date.between(lo, hi),
+                    MaintenanceExpense.id.notin_(used_expenses or [uuid.uuid4()])))).scalars().first()
                 if dup:
+                    used_expenses.add(dup.id)
                     skipped.append({"line": label, "reason": f"Already recorded ('{dup.description}' on {dup.expense_date})"})
                     continue
                 items.append({"action_type": "property.expense.add",
@@ -542,8 +551,21 @@ async def _owner_statement(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._D
         "rationale": (f"Read from {doc.row.filename} by the local model. Rent becomes lease payments and manager "
                       f"fees/repairs become property expenses. Lines already in the app (same amount within "
                       f"{MATCH_DAYS} days) and payouts are skipped; see the skipped list."),
-        "summary": f"Owner statement {period}: {len(items)} new, {len(skipped)} skipped",
+        "summary": f"Owner statement {period}: " + _skip_breakdown(len(items), skipped),
     }
+
+
+def _skip_breakdown(new: int, skipped: list[dict]) -> str:
+    """e.g. "2 new · 44 already recorded · 9 payouts · 2 need a look (Rent 1,650.00 on 2026-06-01: …)"."""
+    recorded = sum(1 for x in skipped if x["reason"].startswith("Already recorded"))
+    payouts = sum(1 for x in skipped if x["reason"].startswith("Payout"))
+    other = [x for x in skipped if not x["reason"].startswith(("Already recorded", "Payout"))]
+    parts = [f"{new} new"] + ([f"{recorded} already recorded"] if recorded else []) + \
+            ([f"{payouts} payouts"] if payouts else [])
+    if other:
+        first = "; ".join(f"{x['line'].split(': ', 1)[-1]}: {x['reason']}" for x in other[:3])
+        parts.append(f"{len(other)} need a look ({first}{'; …' if len(other) > 3 else ''})")
+    return " · ".join(parts)
 
 
 # ─── Running an intake ───────────────────────────────────────────────────────
@@ -621,7 +643,7 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
         await _set(db, row, detected_type=dtype, extracted=data)
 
         if not built["items"]:
-            await _set(db, row, status="no_changes", summary=built["summary"] + " — nothing new to add")
+            await _set(db, row, status="no_changes", summary=built["summary"])
             return row
 
         if dtype == "paystub":
