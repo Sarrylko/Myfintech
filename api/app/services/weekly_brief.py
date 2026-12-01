@@ -12,7 +12,7 @@ import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -66,17 +66,23 @@ async def _done(db: AsyncSession, hh: uuid.UUID, since: datetime) -> list[str]:
     d = dict(decided)
     if d:
         lines.append(f"You approved or reviewed {d.get('applied', 0)} and rejected {d.get('rejected', 0)} item(s).")
+    # Items replaced by a newer run of the same agent aren't news; count what's left
     filed = (await db.execute(select(AgentProposal.source, func.count()).where(
         AgentProposal.household_id == hh, AgentProposal.created_at >= since,
-        AgentProposal.source.isnot(None), AgentProposal.source != SOURCE)
+        AgentProposal.source.isnot(None), AgentProposal.source != SOURCE,
+        or_(AgentProposal.error.is_(None), ~AgentProposal.error.ilike("replaced by%")))
         .group_by(AgentProposal.source))).all()
     for source, n in filed:
         lines.append(f"{source}: {n} new item(s).")
-    docs = (await db.execute(select(DocumentIntake.status, func.count()).where(
+    # Each document once, at its latest reading
+    runs = (await db.execute(select(DocumentIntake.doc_id, DocumentIntake.status).where(
         DocumentIntake.household_id == hh, DocumentIntake.created_at >= since)
-        .group_by(DocumentIntake.status))).all()
-    if docs:
-        lines.append("Documents read: " + ", ".join(f"{n} {s.replace('_', ' ')}" for s, n in docs) + ".")
+        .order_by(DocumentIntake.created_at))).all()
+    latest = {doc_id: status for doc_id, status in runs}
+    if latest:
+        counts = Counter(latest.values())
+        lines.append(f"{len(latest)} document(s) read: " +
+                     ", ".join(f"{n} {s.replace('_', ' ')}" for s, n in counts.most_common()) + ".")
     return lines or ["No agent activity this week."]
 
 
