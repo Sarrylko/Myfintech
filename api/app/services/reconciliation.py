@@ -44,6 +44,7 @@ SOURCE = "Reconciliation agent"
 CENT = Decimal("0.01")
 DEPOSIT_AFTER_DAYS = 7     # a payout lands in the bank up to this many days after the statement date
 DEPOSIT_BEFORE_DAYS = 2    # …or slightly before it
+NOT_PAYOUT_CATEGORIES = ("transfer", "credit card", "salary", "payroll", "refund", "interest", "reimburse")
 NAME_WORDS_GENERIC = {"orig", "co", "name", "id", "ppd", "ach", "deposit", "credit", "transfer", "payment",
                       "online", "from", "to", "the", "inc", "llc", "des", "indn", "trn", "web", "ccd", "entry"}
 
@@ -136,38 +137,54 @@ async def _check_payouts(db: AsyncSession, hh: uuid.UUID, findings: list, matche
         return []
     window = (start - timedelta(days=DEPOSIT_BEFORE_DAYS), end + timedelta(days=DEPOSIT_AFTER_DAYS + 3))
     rows = (await db.execute(
-        select(Transaction, Account.name).join(Account, Account.id == Transaction.account_id)
+        select(Transaction, Account.name, Category.name).join(Account, Account.id == Transaction.account_id)
+        .outerjoin(Category, Category.id == Transaction.custom_category_id)
         .where(Transaction.household_id == hh, Transaction.amount < 0,
                Transaction.is_ignored == False, Transaction.pending == False,  # noqa: E712
                Transaction.date >= datetime.combine(window[0], datetime.min.time(), timezone.utc),
                Transaction.date < datetime.combine(window[1] + timedelta(days=1), datetime.min.time(), timezone.utc))
     )).all()
-    deposits = [Deposit(t, acct) for t, acct in rows]
-    manager_words = set().union(*(_words(m) for m in managers)) - NAME_WORDS_GENERIC if managers else set()
+    # Money that can't be a manager payout: card payments, transfers between own accounts, pay, refunds
+    def could_be_payout(t: Transaction, cat: str | None) -> bool:
+        text = f"{cat or ''} {t.plaid_category or ''}".lower()
+        return not any(w in text for w in NOT_PAYOUT_CATEGORIES)
 
-    def looks_like_manager(d: Deposit, names: set[str]) -> bool:
-        return _name_key(d.txn.name) in names or len(_words(d.txn.name) & manager_words) >= 2
+    deposits = [Deposit(t, acct) for t, acct, cat in rows if could_be_payout(t, cat)]
+    manager_words = set().union(*(_words(m) for m in managers)) - NAME_WORDS_GENERIC if managers else set()
 
     def candidates_for(d: Deposit) -> list[Payout]:
         return [p for p in payouts if not p.matched and
                 -DEPOSIT_BEFORE_DAYS <= (d.on - p.on).days <= DEPOSIT_AFTER_DAYS]
 
     matched_deposits: list[Deposit] = []
-    names: set[str] = set()
-    # Pass 1: deposits that look like the manager's (combined payouts allowed)
-    # Pass 2: any other deposit, single exact payout only (avoids coincidental subset sums)
-    for pass_no in (1, 2):
+    name_hits: dict[str, int] = {}
+
+    def trusted(d: Deposit) -> bool:
+        """Named like the manager: on the statement's manager name, or a description that has
+        matched a payout exactly at least twice."""
+        return name_hits.get(_name_key(d.txn.name), 0) >= 2 or len(_words(d.txn.name) & manager_words) >= 2
+
+    def take(d: Deposit, hit: list[Payout]) -> None:
+        for p in hit:
+            p.matched = True
+        matched_deposits.append(d)
+        k = _name_key(d.txn.name)
+        name_hits[k] = name_hits.get(k, 0) + 1
+
+    # Single exact matches teach the manager's deposit name; deposits with that name may then
+    # combine several payouts (one deposit for two statement lines or two properties).
+    for _ in range(4):
+        before = len(matched_deposits)
         for d in sorted(deposits, key=lambda d: d.on):
-            if d in matched_deposits or (pass_no == 1 and not looks_like_manager(d, names)):
-                continue
-            hit = _best_subset(d, candidates_for(d), max_size=4 if pass_no == 1 else 1)
-            if hit:
-                for p in hit:
-                    p.matched = True
-                matched_deposits.append(d)
-                names.add(_name_key(d.txn.name))
+            if d not in matched_deposits and (hit := _best_subset(d, candidates_for(d), max_size=1)):
+                take(d, hit)
+        for d in sorted(deposits, key=lambda d: d.on):
+            if d not in matched_deposits and trusted(d) and (hit := _best_subset(d, candidates_for(d))):
+                take(d, hit)
+        if len(matched_deposits) == before:
+            break
     # Deposits named like the manager's that explain no payout
-    stray = [d for d in deposits if d not in matched_deposits and looks_like_manager(d, names)
+    stray = [d for d in deposits if d not in matched_deposits and trusted(d)
              and start <= d.on <= end + timedelta(days=DEPOSIT_AFTER_DAYS)]
 
     for d in stray:
