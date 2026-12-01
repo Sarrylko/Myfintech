@@ -39,8 +39,10 @@ return its key terms as JSON. Return only this object:
 }
 Rules:
 - tenants: the people renting (not the landlord, manager or guarantor).
-- monthly_rent: the base monthly rent for the term this document sets. For an addendum, only the
-  terms it changes; leave the rest null.
+- lease_start / lease_end: the term THIS document sets. A renewal or extension often repeats the
+  original lease's dates; use the NEW term's start and end, not the original ones.
+- monthly_rent: the base monthly rent for that term. For an addendum, only the terms it changes;
+  leave the rest null.
 - Positive numbers without $ or commas. null when the document doesn't say. Don't guess."""
 
 LEASE_TERM_FIELDS = ("monthly_rent", "deposit", "lease_start", "lease_end", "move_in_date")
@@ -58,13 +60,18 @@ def _lease_term_checks(terms: dict, checks: list[dict]) -> None:
                           "nothing was proposed.")
     if terms["monthly_rent"] is not None and not (Decimal(100) <= terms["monthly_rent"] <= Decimal(50_000)):
         raise IntakeError(f"The monthly rent as read ({_m(terms['monthly_rent'])}) looks wrong; nothing was proposed.")
+    if terms["lease_start"] and terms["lease_end"] and (terms["lease_end"] - terms["lease_start"]).days > 14 * 31:
+        months = round((terms["lease_end"] - terms["lease_start"]).days / 30.44)
+        checks.append(_check("term_length", False, f"The term as read is {months} months ({terms['lease_start']} to "
+                                                   f"{terms['lease_end']}); a renewal's original start date may have "
+                                                   "been read as the new one. Check the dates before approving."))
     if terms["deposit"] and terms["monthly_rent"] and terms["deposit"] > terms["monthly_rent"] * 4:
         checks.append(_check("deposit", False, f"Deposit {_m(terms['deposit'])} is more than four months' rent; "
                                                "check it before approving."))
 
 
 def _tenant_check(data: dict, tenant_name: str | None, checks: list[dict]) -> None:
-    names = " ".join(data.get("tenants") or [])
+    names = ", ".join(data.get("tenants") or [])
     if tenant_name and names:
         ok = bool(_words(names) & _words(tenant_name))
         checks.append(_check("tenant", ok, f"Tenant on the document ({names}) " +
@@ -108,11 +115,14 @@ async def _lease_doc(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", d
     # filed on the current one, say). Compare it with the lease on this unit that starts when it does.
     attached = lz
     if terms["lease_start"]:
-        window = (terms["lease_start"] - timedelta(days=5), terms["lease_start"] + timedelta(days=5))
-        same = (await db.execute(select(Lease).where(Lease.unit_id == lz.unit_id,
-                                                     Lease.lease_start.between(*window)))).scalars().all()
-        if same and lz not in same:
-            lz = same[0]
+        def near(a, b) -> bool:
+            return a is not None and b is not None and abs((a - b).days) <= 5
+
+        unit_leases = (await db.execute(select(Lease).where(Lease.unit_id == lz.unit_id))).scalars().all()
+        scored = sorted(((near(x.lease_start, terms["lease_start"]) + near(x.lease_end, terms["lease_end"]),
+                          x is attached, x) for x in unit_leases), key=lambda t: (t[0], t[1]), reverse=True)
+        if scored and scored[0][0] > 0 and scored[0][2] is not attached:
+            lz = scored[0][2]
             checks.append(_check("term", True, f"This document is for the term starting {lz.lease_start}, not the "
                                                f"lease it's filed on ({attached.lease_start}); compared with that term."))
 
