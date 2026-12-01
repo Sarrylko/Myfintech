@@ -64,14 +64,17 @@ def _has_reference_number(s: str) -> bool:
     return bool(re.search(r"\d{4,}", s))
 
 
-def _rule_text(suggested: str | None, names: list[str]) -> str | None:
-    """A rule match that every transaction in the group contains and that isn't too generic."""
+def _rule_text(suggested: str | None, names: list[str], merchant: str = "") -> str | None:
+    """A rule match that every transaction in the group contains, that isn't too generic, and that
+    names the payee (bank codes such as 'WEBPAYMENTSEC:CCD' appear on unrelated payments)."""
     lowered = [n.lower() for n in names]
+    payee = {w for w in re.findall(r"[a-z]{3,}", merchant.lower()) if w not in NOISE and w not in WEAK_RULE_TEXT}
 
     def ok(text: str) -> bool:
         t = text.strip().lower()
         return (len(t) >= 4 and not _has_reference_number(t) and all(t in n for n in lowered)
-                and not set(re.findall(r"[a-z]+", t)) <= WEAK_RULE_TEXT)
+                and not set(re.findall(r"[a-z]+", t)) <= WEAK_RULE_TEXT
+                and (not payee or bool(payee & set(re.findall(r"[a-z]{3,}", t)))))
 
     if suggested and ok(suggested):
         return suggested.strip()
@@ -212,7 +215,7 @@ async def categorize(db: AsyncSession, hh: uuid.UUID, since: date) -> dict:
                   "label": f"{len(txns)} transaction(s) → {label}",
                   "payload": {"transaction_ids": [str(t.id) for t in txns], "category_label": label}}]
 
-        text = _rule_text(answer.get("rule_text"), [t.name or "" for t in txns])
+        text = _rule_text(answer.get("rule_text"), [t.name or "" for t in txns], merchant)
         covered = [r for r in rules if r.match_field == "name" and text and
                    all((r.match_value or "").lower() in (t.name or "").lower() for t in txns)]
         types = {a.type for _, a in group if a}
