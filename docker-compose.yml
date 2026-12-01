@@ -140,6 +140,29 @@ services:
     cpus: 0.25
     profiles: ["default", "dev", "prod"]
 
+  # ─── MCP server (AI agents) ─────────────────
+  # Holds no credentials: forwards each agent's key to the API, which
+  # limits agents to reads and proposals. Caddy serves it at /mcp on the LAN.
+  mcp:
+    build:
+      context: ./mcp
+    restart: unless-stopped
+    environment:
+      API_BASE: http://api:8000/api/v1
+    networks:
+      - public
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    mem_limit: 256m
+    cpus: 0.5
+    profiles: ["default", "dev", "prod"]
+
   # ─── Postgres ───────────────────────────────
   postgres:
     image: postgres:16-alpine

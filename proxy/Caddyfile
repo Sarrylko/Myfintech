@@ -13,6 +13,18 @@
         reverse_proxy api:8000
     }
 
+    # MCP server for AI agents: home network only (agent keys are still required)
+    @mcp_lan {
+        path /mcp /mcp/*
+        remote_ip private_ranges
+    }
+    handle @mcp_lan {
+        reverse_proxy mcp:8000
+    }
+    handle /mcp* {
+        respond "MCP is only available on the home network" 403
+    }
+
     # Everything else → frontend
     handle {
         reverse_proxy frontend:3000
