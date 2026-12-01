@@ -64,7 +64,7 @@ def _lease_term_checks(terms: dict, checks: list[dict]) -> None:
         months = round((terms["lease_end"] - terms["lease_start"]).days / 30.44)
         checks.append(_check("term_length", False, f"The term as read is {months} months ({terms['lease_start']} to "
                                                    f"{terms['lease_end']}); a renewal's original start date may have "
-                                                   "been read as the new one. Check the dates before approving."))
+                                                   "been read as the new one, so the start date is left as it is."))
     if terms["deposit"] and terms["monthly_rent"] and terms["deposit"] > terms["monthly_rent"] * 4:
         checks.append(_check("deposit", False, f"Deposit {_m(terms['deposit'])} is more than four months' rent; "
                                                "check it before approving."))
@@ -125,6 +125,11 @@ async def _lease_doc(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", d
             lz = scored[0][2]
             checks.append(_check("term", True, f"This document is for the term starting {lz.lease_start}, not the "
                                                f"lease it's filed on ({attached.lease_start}); compared with that term."))
+
+    # An over-long term usually means a renewal's original start date was read as the new one:
+    # don't move the start date (or treat it as a new or earlier term) on that reading
+    if any(c["check"] == "term_length" for c in checks):
+        terms = {**terms, "lease_start": None}
 
     earlier_term = (lz is attached and bool(terms["lease_start"]) and terms["lease_end"] is not None
                     and terms["lease_end"] < lz.lease_start)
