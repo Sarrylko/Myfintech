@@ -23,7 +23,7 @@ celery_app.conf.update(
     worker_max_tasks_per_child=200,  # recycle worker process to bound memory growth
 )
 
-# ─── Scheduled tasks ──────────────────────────
+# ─── Scheduled tasks (UTC) ────────────────────
 celery_app.conf.beat_schedule = {
     # Reconciliation agent: statements vs bank, rent vs leases, manager fees (after payouts land)
     # Categorizer agent: new uncategorized transactions, after the morning bank sync. 13:30 UTC is
@@ -60,17 +60,19 @@ celery_app.conf.beat_schedule = {
         "task": "app.services.reconciliation.reconcile_all",
         "schedule": crontab(day_of_month=20, hour=14, minute=0),
     },
+    # Morning refresh of every linked account: 12:00 UTC is 6 AM in Chicago in winter, 7 AM in
+    # summer. Then the net-worth snapshot on the fresh numbers; the categorizer follows at 13:30.
     "sync-transactions-daily": {
         "task": "app.services.sync.sync_all_items",
-        "schedule": crontab(hour=6, minute=0),
+        "schedule": crontab(hour=12, minute=0),
     },
     "sync-snaptrade-connections-daily": {
         "task": "app.services.snaptrade_sync.sync_all_snaptrade_connections",
-        "schedule": crontab(hour=6, minute=30),  # 30 min after Plaid sync starts
+        "schedule": crontab(hour=12, minute=15),
     },
     "net-worth-snapshot-daily": {
         "task": "app.services.networth.take_snapshot_all",
-        "schedule": crontab(hour=7, minute=0),
+        "schedule": crontab(hour=12, minute=45),
     },
     "refresh-property-valuations-weekly": {
         "task": "app.services.property.refresh_valuations",
