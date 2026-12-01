@@ -42,3 +42,8 @@ backups/
 *.sql.gz
 *.dump
 *.remote-temp
+
+# ─── Server-local files (never commit) ───────────
+docker-compose.override.yml
+*.rej
+*.orig
