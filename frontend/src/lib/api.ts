@@ -3664,6 +3664,11 @@ export async function runReconciliation(): Promise<ReconciliationResult> {
   return apiFetch<ReconciliationResult>("/api/v1/reconciliation/run", { method: "POST" });
 }
 
+// ─── Weekly brief ─────────────────────────────
+export async function runWeeklyBrief(): Promise<{ report_id: string; week_of: string }> {
+  return apiFetch<{ report_id: string; week_of: string }>("/api/v1/weekly-brief/run", { method: "POST" });
+}
+
 // ─── Data quality agent ───────────────────────
 export interface DataHealthIssue {
   key: string;

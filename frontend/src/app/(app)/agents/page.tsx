@@ -20,6 +20,7 @@ import {
   runCategorizer,
   runTaxWatch,
   runPropertyWatch,
+  runWeeklyBrief,
   listAgentActions,
   listAgentKeys,
   listAgentProposals,
@@ -53,6 +54,7 @@ const ACTION_LABEL: Record<string, string> = {
   "tax.watch": "Tax watch",
   "property.watch": "Property watch",
   "property.land_value.set": "Set land value",
+  "weekly.brief": "Weekly brief",
   "rule.create": "New rule",
 };
 
@@ -189,6 +191,30 @@ function PropertyWatchDetails({ preview }: { preview: Record<string, unknown> })
   );
 }
 
+function BriefDetails({ preview }: { preview: Record<string, unknown> }) {
+  const brief = preview.brief as string | null | undefined;
+  const sections = (preview.sections as { title: string; lines: string[] }[] | undefined) ?? [];
+  return (
+    <div className="space-y-3">
+      {brief && <p className="text-sm text-content-primary">{brief}</p>}
+      <div className="grid gap-3 sm:grid-cols-2">
+        {sections.map((s) => (
+          <div key={s.title} className="rounded-lg border border-border-subtle p-3">
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-content-muted mb-1">{s.title}</h4>
+            <ul className="space-y-0.5">
+              {s.lines.map((l, i) => (
+                <li key={i} className="text-xs text-content-secondary">
+                  {l}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function TaxWatchDetails({ preview }: { preview: Record<string, unknown> }) {
   const items = (preview.items as TaxWatchItem[] | undefined) ?? [];
   const heads = items.filter((i) => i.kind !== "driver");
@@ -263,7 +289,7 @@ function CrossCheckDetails({ preview }: { preview: Record<string, unknown> }) {
 }
 
 // Items that change nothing: one "Mark reviewed" button, no undo
-const REVIEW_ONLY = ["document.crosscheck", "reconciliation.report", "tax.watch", "property.watch"];
+const REVIEW_ONLY = ["document.crosscheck", "reconciliation.report", "tax.watch", "property.watch", "weekly.brief"];
 
 type Change = { field: string; from: string | null; to: string | null };
 type IntakeItem = { label: string; action_type: string; summary?: string; changes?: Change[] | null; warnings?: string[] };
@@ -354,6 +380,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
   const isRecon = p.action_type === "reconciliation.report";
   const isTax = p.action_type === "tax.watch";
   const isProp = p.action_type === "property.watch";
+  const isBrief = p.action_type === "weekly.brief";
 
   return (
     <div className="space-y-3">
@@ -396,6 +423,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
       {isRecon && <ReconciliationDetails preview={preview} />}
       {isTax && <TaxWatchDetails preview={preview} />}
       {isProp && <PropertyWatchDetails preview={preview} />}
+      {isBrief && <BriefDetails preview={preview} />}
       <details className="text-xs">
         <summary className="cursor-pointer text-content-muted">Exact change (payload)</summary>
         <pre className="mt-2 p-3 bg-subtle rounded-lg overflow-x-auto">{JSON.stringify(p.payload, null, 2)}</pre>
@@ -492,12 +520,14 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
   const [catBusy, setCatBusy] = useState(false);
   const [taxBusy, setTaxBusy] = useState(false);
   const [propBusy, setPropBusy] = useState(false);
+  const [briefBusy, setBriefBusy] = useState(false);
 
   const load = useCallback(() => {
     setError(null);
     listAgentProposals(filter === "all" ? undefined : filter)
       .then((rows) => {
-        setItems(rows);
+        // The weekly brief goes first
+        setItems([...rows].sort((a, b) => Number(b.action_type === "weekly.brief") - Number(a.action_type === "weekly.brief")));
         if (filter === "pending") onCount(rows.length);
       })
       .catch((e) => setError(e.message));
@@ -522,6 +552,20 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
       setReconMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setReconBusy(false);
+    }
+  }
+
+  async function weeklyBrief() {
+    setBriefBusy(true);
+    setReconMsg(null);
+    try {
+      await runWeeklyBrief();
+      setReconMsg("This week's brief is at the top of the list.");
+      load();
+    } catch (e) {
+      setReconMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBriefBusy(false);
     }
   }
 
@@ -584,11 +628,14 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
     <div>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <p className="text-xs text-content-muted">
-          Agents run on their own: categorizer daily, property watchdog Mondays, tax watcher on the 5th,
-          reconciliation on the 20th.
+          Agents run on their own: categorizer daily; property watchdog and weekly brief on Mondays; tax
+          watcher on the 5th; reconciliation on the 20th.
           {reconMsg && <span className="block text-content-secondary">{reconMsg}</span>}
         </p>
         <span className="flex flex-wrap gap-2">
+          <Button size="sm" loading={briefBusy} onClick={weeklyBrief}>
+            Weekly brief
+          </Button>
           <Button size="sm" variant="secondary" loading={propBusy} onClick={propertyWatch}>
             Run property watchdog
           </Button>

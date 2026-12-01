@@ -769,6 +769,22 @@ class TaxWatchReport(BaseModel):
     items: list[TaxWatchItem] = Field(min_length=1, max_length=50)
 
 
+class BriefSection(BaseModel):
+    title: str = Field(max_length=100)
+    lines: list[str] = Field(default_factory=list, max_length=40)
+
+
+class WeeklyBrief(BaseModel):
+    week_of: str
+    summary: str | None = Field(default=None, max_length=2000)
+    sections: list[BriefSection] = Field(min_length=1, max_length=12)
+
+
+async def _brief_preview(db: AsyncSession, hh: uuid.UUID, p: WeeklyBrief) -> dict:
+    return {"summary": f"Week of {p.week_of}", "brief": p.summary,
+            "sections": [s.model_dump() for s in p.sections], "warnings": []}
+
+
 class PropertyWatchItem(BaseModel):
     key: str = Field(min_length=1, max_length=200)
     kind: Literal["spend", "renewal", "vacancy"]
@@ -929,6 +945,9 @@ ACTION_TYPES: dict[str, ActionType] = {
     "property.land_value.set": ActionType(
         SetLandValue, "Set a property's land value (it isn't depreciated)",
         _land_preview, _land_apply, _land_revert),
+    "weekly.brief": ActionType(
+        WeeklyBrief, "A weekly summary across the agents (changes nothing)",
+        _brief_preview, _crosscheck_apply, _crosscheck_revert),
     "property.watch": ActionType(
         PropertyWatchReport, "Manager spending over the limit, leases ending, vacancies; with email drafts "
                              "(changes nothing)",

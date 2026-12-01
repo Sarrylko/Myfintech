@@ -51,6 +51,11 @@ celery_app.conf.beat_schedule = {
         "task": "app.services.data_health.suggest_all",
         "schedule": crontab(day_of_week=1, hour=14, minute=30),
     },
+    # Weekly brief: Monday, after the property watchdog (14:00) and data-quality fixes (14:30)
+    "weekly-brief": {
+        "task": "app.services.weekly_brief.publish_all",
+        "schedule": crontab(day_of_week=1, hour=15, minute=0),
+    },
     "reconcile-monthly": {
         "task": "app.services.reconciliation.reconcile_all",
         "schedule": crontab(day_of_month=20, hour=14, minute=0),
@@ -126,4 +131,5 @@ celery_app.conf.include = [
     "app.services.tax_watcher",
     "app.services.property_watchdog",
     "app.services.data_health",
+    "app.services.weekly_brief",
 ]
