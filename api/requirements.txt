@@ -19,6 +19,8 @@ python-multipart==0.0.20
 # ─── Task queue ───────────────────────────────
 celery[redis]==5.4.0
 redis==5.2.1
+# celery 5.4 accepts any kombu 5.x; kombu 5.7 needs redis-py 6.1+ and crashes the worker on start
+kombu==5.6.2
 
 # ─── Plaid ────────────────────────────────────
 plaid-python==27.0.0
