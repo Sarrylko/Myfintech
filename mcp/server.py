@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
@@ -54,7 +55,7 @@ def _http() -> httpx.AsyncClient:
 def _auth(ctx: Context) -> str:
     auth = (ctx.headers or {}).get("authorization", "")
     if not auth.lower().startswith("bearer mft_"):
-        raise ValueError("Missing agent key: send 'Authorization: Bearer mft_…' (create one in the AI Agents page)")
+        raise ToolError("Missing agent key: send 'Authorization: Bearer mft_…' (create one in the AI Agents page)")
     return auth
 
 
@@ -74,7 +75,7 @@ async def _api(ctx: Context, method: str, path: str, params: dict | None = None,
             detail = resp.json().get("detail")
         except Exception:
             detail = resp.text[:500]
-        raise ValueError(f"API {resp.status_code}: {detail}")
+        raise ToolError(f"API {resp.status_code}: {detail}")
     return None if resp.status_code == 204 else resp.json()
 
 
