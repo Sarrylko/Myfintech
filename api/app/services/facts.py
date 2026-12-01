@@ -17,8 +17,10 @@ from app.models.property import Property
 TOPICS = ("general", "rentals", "tax", "income", "categories", "insurance")
 AGENTS = ("Document intake agent", "Reconciliation agent", "Categorizer agent", "Tax watcher",
           "Property watchdog", "Data quality agent", "Weekly brief")
-# Facts that are also enforced in code (Step 3 adds the checks)
-CHECKS: dict[str, str] = {}
+# Facts that are also enforced in code, besides going into the model's instructions
+CHECKS: dict[str, str] = {
+    "manager_spend_approval": "Property watchdog flags every manager expense (not just $250 or more)",
+}
 MAX_FACTS = 200
 MAX_TEXT = 1000
 
@@ -48,6 +50,14 @@ async def relevant(db: AsyncSession, hh: uuid.UUID, *, agent: str | None = None,
     if topics is not None:
         q = q.where(HouseholdFact.topic.in_(list(topics) + ["general"]))
     return list((await db.execute(q.order_by(HouseholdFact.topic, HouseholdFact.created_at))).scalars().all())
+
+
+async def checked(db: AsyncSession, hh: uuid.UUID, kind: str) -> tuple[bool, dict[uuid.UUID, HouseholdFact]]:
+    """Active facts with this check: (applies to every property?, {property_id: fact})."""
+    rows = (await db.execute(select(HouseholdFact).where(
+        HouseholdFact.household_id == hh, HouseholdFact.status == "active",
+        HouseholdFact.check_kind == kind))).scalars().all()
+    return any(f.property_id is None for f in rows), {f.property_id: f for f in rows if f.property_id}
 
 
 def for_prompt(facts: list[HouseholdFact], where: dict[uuid.UUID, str] | None = None) -> str:

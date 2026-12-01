@@ -20,6 +20,7 @@ from app.models.agent import AgentProposal, DocumentIntake
 from app.models.insurance import InsurancePolicy
 from app.models.tax_profile import TaxSnapshot
 from app.services import data_health, local_llm, property_watchdog, tax_watcher
+from app.services import facts as household_facts
 from app.services.proposals import ACTION_TYPES, parse_payload
 from app.worker import celery_app
 from app.services.agent_control import AgentsPaused, ensure_running, ensure_under_cap
@@ -147,8 +148,11 @@ async def build(db: AsyncSession, hh: uuid.UUID, today: date | None = None) -> d
     summary = None
     if ai["local_llm"].get("online"):
         facts = "\n".join(f"{s['title']}: " + " ".join(s["lines"]) for s in sections)
+        rules = household_facts.for_prompt(await household_facts.relevant(db, hh, agent=SOURCE),
+                                           await household_facts.addresses(db, hh))
         try:
-            summary = (await local_llm.chat([{"role": "system", "content": SUMMARY_PROMPT},
+            summary = (await local_llm.chat([{"role": "system", "content": SUMMARY_PROMPT +
+                                              (f"\n\n{rules}" if rules else "")},
                                              {"role": "user", "content": facts}], temperature=0.3, num_ctx=4096)).strip()[:2000]
         except Exception as e:  # noqa: BLE001 — the brief is still useful without it
             log.warning("Weekly brief summary failed: %s", e)

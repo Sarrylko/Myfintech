@@ -22,7 +22,7 @@ from app.core.config import settings
 from app.models.account import Account, Category, Transaction
 from app.models.agent import AgentProposal
 from app.models.rule import CategorizationRule
-from app.services import local_llm
+from app.services import facts, local_llm
 from app.services.proposals import ACTION_TYPES, ProposalError, parse_payload
 from app.services.taxonomy import UNCATEGORIZED, all_labels, label_for
 from app.worker import celery_app
@@ -31,6 +31,7 @@ from app.services.agent_control import AgentsPaused, ensure_running, DailyCapRea
 log = logging.getLogger(__name__)
 
 SOURCE = "Categorizer agent"
+FACT_TOPICS = ("categories", "income")   # plus general ones
 MAX_MERCHANTS = 40
 MIN_CONFIDENCE = 0.6
 NOISE = {"ppd", "id", "web", "pos", "ach", "des", "indn", "co", "orig", "name", "trn", "conf", "ref", "debit",
@@ -165,7 +166,7 @@ async def _candidates(db: AsyncSession, hh: uuid.UUID, since: date,
 
 
 async def _ask(merchant: str, group: list[tuple[Transaction, Account | None]], labels: list[str],
-               examples: list[str] | None = None) -> dict:
+               examples: list[str] | None = None, facts_block: str = "") -> dict:
     accounts = {f"{a.name} ({a.type})" if a else "unknown account" for _, a in group}
     lines = [f"- {t.date.date()} \"{t.name}\" {abs(t.amount):.2f} {'out' if t.amount > 0 else 'in'}"
              for t, _ in group[:6]]
@@ -173,7 +174,8 @@ async def _ask(merchant: str, group: list[tuple[Transaction, Account | None]], l
             f"{len(group)} transaction(s), for example:\n" + "\n".join(lines))
     if examples:
         user += "\n\nHow this household categorized similar transactions:\n" + "\n".join(examples)
-    raw = await local_llm.chat([{"role": "system", "content": PROMPT.format(labels="\n".join(labels))},
+    system = PROMPT.format(labels="\n".join(labels)) + (f"\n\n{facts_block}" if facts_block else "")
+    raw = await local_llm.chat([{"role": "system", "content": system},
                                 {"role": "user", "content": user}], json_format=True, temperature=0, num_ctx=8192,
                                think=THINK, timeout=600)
     try:
@@ -196,6 +198,8 @@ async def categorize(db: AsyncSession, hh: uuid.UUID, since: date, added_since: 
         groups[merchant_key(t)].append((t, a))
     ordered = sorted(groups.items(), key=lambda kv: (-len(kv[1]), -float(sum(abs(t.amount) for t, _ in kv[1]))))
     index = await _examples_index(db, hh)
+    facts_block = facts.for_prompt(await facts.relevant(db, hh, agent=SOURCE, topics=FACT_TOPICS),
+                                   await facts.addresses(db, hh))
     rules = (await db.execute(select(CategorizationRule).where(
         CategorizationRule.household_id == hh, CategorizationRule.is_active == True))).scalars().all()  # noqa: E712
 
@@ -207,7 +211,7 @@ async def categorize(db: AsyncSession, hh: uuid.UUID, since: date, added_since: 
         except DailyCapReached:
             stats["capped"] = True
             break
-        answer = await _ask(merchant, group, labels, _examples(index, merchant))
+        answer = await _ask(merchant, group, labels, _examples(index, merchant), facts_block)
         label = _fix_label(answer.get("category"), labels)
         if label and not _direction_ok(label, group):
             label = None   # e.g. money received put in a spending or savings category

@@ -29,6 +29,7 @@ router = APIRouter(prefix="/facts", tags=["facts"])
 
 Topic = Literal[facts.TOPICS]  # type: ignore[valid-type]
 AgentName = Literal[facts.AGENTS]  # type: ignore[valid-type]
+CheckKind = Literal[tuple(facts.CHECKS)] if facts.CHECKS else str  # type: ignore[valid-type]
 
 
 class FactIn(BaseModel):
@@ -36,6 +37,7 @@ class FactIn(BaseModel):
     topic: Topic = "general"
     property_id: uuid.UUID | None = None
     agents: list[AgentName] = Field(default_factory=list)
+    check_kind: CheckKind | None = None
 
 
 class FactUpdate(BaseModel):
@@ -45,6 +47,8 @@ class FactUpdate(BaseModel):
     clear_property: bool = False
     agents: list[AgentName] | None = None
     status: Literal["active", "archived"] | None = None
+    check_kind: CheckKind | None = None
+    clear_check: bool = False
 
 
 async def _check_property(db: AsyncSession, hh: uuid.UUID, property_id: uuid.UUID | None) -> None:
@@ -86,7 +90,8 @@ async def create_fact(body: FactIn, user: User = Depends(get_human_user), db: As
     if n >= facts.MAX_FACTS:
         raise HTTPException(409, f"{n} facts already (limit {facts.MAX_FACTS}); delete some first")
     f = HouseholdFact(household_id=hh, text=body.text.strip(), topic=body.topic, property_id=body.property_id,
-                      agents=list(body.agents) or None, status="active", source="You", created_by=user.id)
+                      agents=list(body.agents) or None, check_kind=body.check_kind, status="active", source="You",
+                      created_by=user.id)
     db.add(f)
     await db.commit()
     await db.refresh(f)
@@ -111,6 +116,10 @@ async def update_fact(fact_id: uuid.UUID, body: FactUpdate, user: User = Depends
         f.agents = list(body.agents) or None
     if body.status is not None:
         f.status = body.status
+    if body.clear_check:
+        f.check_kind = None
+    elif body.check_kind is not None:
+        f.check_kind = body.check_kind
     f.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(f)

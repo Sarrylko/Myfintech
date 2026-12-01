@@ -3831,6 +3831,8 @@ export interface FactInput {
   clear_property?: boolean;
   agents?: string[];
   status?: "active" | "archived";
+  check_kind?: string;
+  clear_check?: boolean;
 }
 
 export async function listFacts(): Promise<HouseholdFact[]> {

@@ -18,6 +18,7 @@ import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from contextvars import ContextVar
 from typing import Any
 
 from pydantic import ValidationError
@@ -30,7 +31,7 @@ from app.models.property import Property
 from app.models.property_details import MaintenanceExpense
 from app.models.rental import Lease, Payment, Tenant, Unit
 from app.models.user import User
-from app.services import document_qa, local_llm
+from app.services import document_qa, facts, local_llm
 from app.services.pdf_extractor import extract_pdf_text
 from app.services.agent_control import PAUSED_MESSAGE, DailyCapReached, agents_paused, ensure_under_cap
 from app.services.proposals import ACTION_TYPES, ProposalError, parse_payload
@@ -131,8 +132,25 @@ async def _read(doc: "document_qa._Doc") -> tuple[str | None, list[str] | None]:
     raise IntakeError(f"Can't read {doc.row.content_type} files")
 
 
+# Household facts for the document being read, set for the length of one intake run (`use_facts`)
+PROMPT_FACTS: ContextVar[str] = ContextVar("intake_prompt_facts", default="")
+FACT_TOPICS = {"paystub": ("income", "tax"), "w2": ("income", "tax"), "1099": ("tax", "income"),
+               "owner_statement": ("rentals",), "lease": ("rentals",), "new_lease": ("rentals",),
+               "insurance": ("insurance",)}
+
+
+async def use_facts(db: AsyncSession, hh: uuid.UUID, dtype: str):
+    """Put the household facts for this document type into the extraction prompts. Returns a token
+    for PROMPT_FACTS.reset()."""
+    rows = await facts.relevant(db, hh, agent=SOURCE, topics=FACT_TOPICS.get(dtype, ()))
+    return PROMPT_FACTS.set(facts.for_prompt(rows, await facts.addresses(db, hh)))
+
+
 async def _extract(system: str, text: str | None, images: list[str] | None) -> dict:
     """Ask the local model for JSON; one retry if it isn't valid."""
+    if PROMPT_FACTS.get():
+        system = (f"{system}\n\n{PROMPT_FACTS.get()}\nThe facts explain how the household records "
+                  "things; they never change what the document says. Read every figure exactly as printed.")
     user: dict[str, Any] = {"role": "user", "content": f"Document:\n\n{text}" if text else "The document is attached as images."}
     if images:
         user["images"] = images
@@ -673,7 +691,11 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
             raise IntakeError("File not found on disk")
 
         text, images = await _read(doc)
-        data = await EXTRACTORS[dtype](text, images, doc)
+        token = await use_facts(db, hh, dtype)
+        try:
+            data = await EXTRACTORS[dtype](text, images, doc)
+        finally:
+            PROMPT_FACTS.reset(token)
         built = await BUILDERS[dtype](db, hh, doc, data)
         await _set(db, row, detected_type=dtype, extracted=data)
 

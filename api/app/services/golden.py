@@ -98,7 +98,11 @@ async def check(db: AsyncSession) -> list[dict]:
         try:
             doc = await document_qa._load(db, uuid.UUID(c["household_id"]), c["kind"], uuid.UUID(c["doc_id"]))
             text, images = await di._read(doc)
-            data = await di.EXTRACTORS[c["type"]](text, images, doc)
+            token = await di.use_facts(db, uuid.UUID(c["household_id"]), c["type"])   # as a live intake run
+            try:
+                data = await di.EXTRACTORS[c["type"]](text, images, doc)
+            finally:
+                di.PROMPT_FACTS.reset(token)
             got = key_figures(c["type"], data)
             diffs = {k: {"expected": v, "got": got.get(k)} for k, v in c["expected"].items() if got.get(k) != v}
             results.append({"doc": doc.row.filename, "type": c["type"], "ok": not diffs, "diffs": diffs})

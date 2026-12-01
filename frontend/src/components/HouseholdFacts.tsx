@@ -34,9 +34,10 @@ interface Draft {
   topic: string;
   property_id: string;
   agents: string[];
+  check_kind: string;
 }
 
-const EMPTY: Draft = { text: "", topic: "general", property_id: "", agents: [] };
+const EMPTY: Draft = { text: "", topic: "general", property_id: "", agents: [], check_kind: "" };
 
 function FactForm({
   initial,
@@ -100,6 +101,23 @@ function FactForm({
             ))}
           </select>
         </label>
+        {Object.keys(options.checks).length > 0 && (
+          <label className="text-xs text-content-muted">
+            Also enforce in code
+            <select
+              className={`${input} block mt-1 max-w-[22rem]`}
+              value={d.check_kind}
+              onChange={(e) => setD({ ...d, check_kind: e.target.value })}
+            >
+              <option value="">No, instructions only</option>
+              {Object.entries(options.checks).map(([k, desc]) => (
+                <option key={k} value={k}>
+                  {desc}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       <div className="text-xs text-content-muted">
         Agents <span className="ml-1">(none ticked = all agents)</span>
@@ -130,6 +148,8 @@ function toInput(d: Draft, editing?: HouseholdFact): FactInput {
   const body: FactInput = { text: d.text.trim(), topic: d.topic, agents: d.agents };
   if (d.property_id) body.property_id = d.property_id;
   else if (editing?.property_id) body.clear_property = true;
+  if (d.check_kind) body.check_kind = d.check_kind;
+  else if (editing?.check_kind) body.clear_check = true;
   return body;
 }
 
@@ -172,7 +192,13 @@ export default function HouseholdFacts() {
     editing === f.id && options ? (
       <li key={f.id} className="px-4 py-3">
         <FactForm
-          initial={{ text: f.text, topic: f.topic, property_id: f.property_id ?? "", agents: f.agents }}
+          initial={{
+            text: f.text,
+            topic: f.topic,
+            property_id: f.property_id ?? "",
+            agents: f.agents,
+            check_kind: f.check_kind ?? "",
+          }}
           options={options}
           properties={properties}
           saving={saving}
@@ -193,7 +219,9 @@ export default function HouseholdFacts() {
             <Badge variant="neutral">{TOPIC_LABEL[f.topic] ?? f.topic}</Badge>
             {f.property && <Badge variant="info">{f.property}</Badge>}
             <span>{f.agents.length ? f.agents.join(", ") : "All agents"}</span>
-            {f.check_kind && <Badge variant="warning">Also checked in code</Badge>}
+            {f.check_kind && (
+              <Badge variant="warning">{options?.checks[f.check_kind] ?? "Also checked in code"}</Badge>
+            )}
             {f.source && <span>· added by {f.source}</span>}
           </div>
         </div>
