@@ -3664,6 +3664,24 @@ export async function runReconciliation(): Promise<ReconciliationResult> {
   return apiFetch<ReconciliationResult>("/api/v1/reconciliation/run", { method: "POST" });
 }
 
+// ─── Data quality agent ───────────────────────
+export interface DataHealthIssue {
+  key: string;
+  area: "properties" | "leases" | "tax";
+  severity: "high" | "medium" | "low";
+  title: string;
+  detail: string;
+  link: string;
+}
+
+export async function listDataHealth(): Promise<DataHealthIssue[]> {
+  return apiFetch<DataHealthIssue[]>("/api/v1/data-health");
+}
+
+export async function suggestDataFixes(): Promise<{ proposed: string[]; skipped: string[] }> {
+  return apiFetch<{ proposed: string[]; skipped: string[] }>("/api/v1/data-health/fixes", { method: "POST" });
+}
+
 // ─── Property watchdog ────────────────────────
 export interface PropertyWatchResult {
   new_items: number;

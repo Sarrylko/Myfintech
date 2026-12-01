@@ -46,6 +46,11 @@ celery_app.conf.beat_schedule = {
         "task": "app.services.property_watchdog.watch_all",
         "schedule": crontab(day_of_week=1, hour=14, minute=0),
     },
+    # Data quality: weekly fix suggestions (the Data health list itself is live)
+    "data-health-fixes-weekly": {
+        "task": "app.services.data_health.suggest_all",
+        "schedule": crontab(day_of_week=1, hour=14, minute=30),
+    },
     "reconcile-monthly": {
         "task": "app.services.reconciliation.reconcile_all",
         "schedule": crontab(day_of_month=20, hour=14, minute=0),
@@ -120,4 +125,5 @@ celery_app.conf.include = [
     "app.services.categorizer",
     "app.services.tax_watcher",
     "app.services.property_watchdog",
+    "app.services.data_health",
 ]

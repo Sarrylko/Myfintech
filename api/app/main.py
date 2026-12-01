@@ -15,7 +15,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app.core.config import settings
 from app.core.database import async_session
 from app.models.agent import AgentAction
-from app.routers import agent, ai, categorizer, document_intake, property_watch, reconciliation, tax_watch, analytics, auth, accounts, budget, business_documents, business_entities, capital_events, categories, email_watches, financial_documents, goals, health, insurance, investment_transactions, investments, networth, plaid, properties, property_cost_statuses, property_details, property_documents, receipts, recurring, rentals, reports, retirement, rules, salary, snaptrade, tax_planning, users, vehicles
+from app.routers import agent, ai, categorizer, data_health, document_intake, property_watch, reconciliation, tax_watch, analytics, auth, accounts, budget, business_documents, business_entities, capital_events, categories, email_watches, financial_documents, goals, health, insurance, investment_transactions, investments, networth, plaid, properties, property_cost_statuses, property_details, property_documents, receipts, recurring, rentals, reports, retirement, rules, salary, snaptrade, tax_planning, users, vehicles
 
 logging.basicConfig(
     level=getattr(logging, settings.api_log_level.upper()),
@@ -133,6 +133,7 @@ app.include_router(reconciliation.router, prefix="/api/v1")
 app.include_router(categorizer.router, prefix="/api/v1")
 app.include_router(tax_watch.router, prefix="/api/v1")
 app.include_router(property_watch.router, prefix="/api/v1")
+app.include_router(data_health.router, prefix="/api/v1")
 
 # Trust X-Forwarded-For from the Caddy reverse proxy so slowapi's
 # get_remote_address (and request.client.host generally) sees the real

@@ -377,6 +377,13 @@ async def ask_document(ctx: Context, kind: str, document_id: str, question: str)
 
 
 @mcp.tool(annotations=READ)
+async def get_data_health(ctx: Context) -> Any:
+    """What's missing or inconsistent in the household's data right now (properties, leases, tax
+    inputs), with severity. Fixing the data makes an item disappear."""
+    return _fit(await _api(ctx, "GET", "/data-health"))
+
+
+@mcp.tool(annotations=READ)
 async def get_ai_status(ctx: Context) -> Any:
     """Whether the local model (GPU PC) and the document search index are online."""
     return await _api(ctx, "GET", "/ai/status")

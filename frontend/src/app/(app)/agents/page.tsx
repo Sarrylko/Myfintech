@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import DataHealth from "@/components/DataHealth";
 import {
   AgentAction,
   AgentKey,
@@ -27,7 +28,7 @@ import {
   revokeAgentKey,
 } from "@/lib/api";
 
-type Tab = "approvals" | "keys" | "activity";
+type Tab = "approvals" | "health" | "keys" | "activity";
 
 const STATUS_VARIANT: Record<AgentProposalStatus, "warning" | "success" | "neutral" | "error" | "info"> = {
   pending: "warning",
@@ -51,6 +52,7 @@ const ACTION_LABEL: Record<string, string> = {
   "merchant.categorize": "Categorize merchant",
   "tax.watch": "Tax watch",
   "property.watch": "Property watch",
+  "property.land_value.set": "Set land value",
   "rule.create": "New rule",
 };
 
@@ -940,6 +942,7 @@ export default function AgentsPage() {
   const [pending, setPending] = useState<number | null>(null);
   const tabs: { id: Tab; label: string }[] = [
     { id: "approvals", label: pending ? `Approvals (${pending})` : "Approvals" },
+    { id: "health", label: "Data health" },
     { id: "keys", label: "Agent keys" },
     { id: "activity", label: "Activity" },
   ];
@@ -966,6 +969,7 @@ export default function AgentsPage() {
         ))}
       </div>
       {tab === "approvals" && <ApprovalsTab onCount={setPending} />}
+      {tab === "health" && <DataHealth />}
       {tab === "keys" && <KeysTab />}
       {tab === "activity" && <ActivityTab />}
     </div>

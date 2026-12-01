@@ -615,6 +615,41 @@ async def _policy_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, a
     return {"restored": 1}
 
 
+# ─── property.land_value.set ─────────────────────────────────────────────────
+
+class SetLandValue(BaseModel):
+    property_id: uuid.UUID
+    land_value: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+
+
+async def _land_preview(db: AsyncSession, hh: uuid.UUID, p: SetLandValue) -> dict:
+    prop = await _property(db, hh, p.property_id)
+    warnings = []
+    if prop.purchase_price and p.land_value > prop.purchase_price:
+        warnings.append("The land value is more than the purchase price.")
+    return {"summary": f"Set the land value of {prop.address} to {_money(p.land_value)}",
+            "changes": [{"field": "land_value", "from": _money(prop.land_value), "to": _money(p.land_value)}],
+            "warnings": warnings}
+
+
+async def _land_apply(db: AsyncSession, hh: uuid.UUID, p: SetLandValue) -> tuple[dict, dict]:
+    prop = await _property(db, hh, p.property_id)
+    before = {"land_value": _money(prop.land_value)}
+    prop.land_value = p.land_value
+    await db.flush()
+    return before, {"property_id": str(prop.id), "land_value": _money(prop.land_value)}
+
+
+async def _land_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
+    prop = await _property(db, hh, uuid.UUID(after["property_id"]))
+    if _money(prop.land_value) != after["land_value"]:
+        raise ProposalError("The land value was changed after the proposal was applied; revert it by hand.")
+    old = (before or {}).get("land_value")
+    prop.land_value = Decimal(old) if old is not None else None
+    await db.flush()
+    return {"restored": 1}
+
+
 # ─── document.intake (several changes read from one document) ────────────────
 
 BUNDLEABLE = ("salary.withholding.upsert", "lease.payment.add", "property.expense.add", "lease.update",
@@ -891,6 +926,9 @@ ACTION_TYPES: dict[str, ActionType] = {
     "document.crosscheck": ActionType(
         DocumentCrossCheck, "Differences between a tax form and the app, for a person to review (changes nothing)",
         _crosscheck_preview, _crosscheck_apply, _crosscheck_revert),
+    "property.land_value.set": ActionType(
+        SetLandValue, "Set a property's land value (it isn't depreciated)",
+        _land_preview, _land_apply, _land_revert),
     "property.watch": ActionType(
         PropertyWatchReport, "Manager spending over the limit, leases ending, vacancies; with email drafts "
                              "(changes nothing)",
