@@ -132,9 +132,11 @@ def _vacancies(by_unit, today: date) -> list[dict]:
     return items
 
 
-async def _draft(prop: str, topic: str, facts: str) -> dict | None:
-    raw = await local_llm.chat([{"role": "system", "content": EMAIL_PROMPT},
-                                {"role": "user", "content": f"Property: {prop}\nTopic: {topic}\nFacts:\n{facts}"}],
+async def _draft(prop: str, topic: str, facts: str, asks: str) -> dict | None:
+    user = (f"Property: {prop}\nTopic: {topic}\n\nFacts (from the owner's records):\n{facts}\n\n"
+            f"What the owner wants to ask or say (write it in your own words, as the owner, addressed to the "
+            f"manager; don't copy these instructions):\n{asks}")
+    raw = await local_llm.chat([{"role": "system", "content": EMAIL_PROMPT}, {"role": "user", "content": user}],
                                json_format=True, temperature=0.3, num_ctx=4096)
     try:
         d = json.loads(raw)
@@ -155,20 +157,22 @@ async def _drafts(items: list[dict], managed: set[str]) -> tuple[list[dict], str
     try:
         for (prop, kind), group in groups.items():
             if kind == "spend":
-                facts = ("These charges appear on your owner statement; we asked to approve any spending first:\n" +
-                         "\n".join(f"- {g['when']}: {g['label']} ${g['amount']}" for g in group) +
-                         "\nAsk for the invoices and photos, why each was needed, and why we weren't asked first. "
-                         "Remind them to get our approval before any further non-emergency spending.")
+                facts = ("Charges on the manager's owner statements for this property; the owner had asked the "
+                         "manager to get approval before spending anything:\n" +
+                         "\n".join(f"- {g['when']}: {g['label']} ${g['amount']}" for g in group))
+                asks = ("Ask for the invoice (and photos where relevant) for each charge, and why it was needed. "
+                        "Note that we weren't asked before these were done. Ask that, from now on, any "
+                        "non-emergency work be approved by us before it's scheduled.")
                 topic = "Spending without approval"
             elif kind == "renewal":
-                facts = "\n".join(f"- {g['label']}; current rent ${g['amount']}/mo" for g in group) + \
-                        "\nAsk whether the tenant plans to renew, the proposed rent and term, and the timeline."
+                facts = "\n".join(f"- {g['label']}; current rent ${g['amount']}/mo" for g in group)
+                asks = "Ask whether the tenant plans to renew, the proposed rent and term, and the timeline."
                 topic = "Lease renewal"
             else:
-                facts = "\n".join(f"- {g['label']}" for g in group) + \
-                        "\nAsk for the leasing status: showings, applications, asking rent and any recommended changes."
+                facts = "\n".join(f"- {g['label']}" for g in group)
+                asks = "Ask for the leasing status: showings, applications, asking rent and any recommended changes."
                 topic = "Vacancy update"
-            d = await _draft(prop, topic, facts)
+            d = await _draft(prop, topic, facts, asks)
             if d:
                 out.append(d)
     except local_llm.LocalLLMUnavailable:
@@ -208,8 +212,9 @@ async def watch(db: AsyncSession, hh: uuid.UUID, today: date | None = None, draf
         if problem:
             preview["warnings"].append(problem)
         counts = {k: sum(1 for i in new if i["kind"] == k) for k in ("spend", "renewal", "vacancy")}
-        title = "Property watch: " + ", ".join(f"{n} {k if n == 1 else {'spend': 'spends', 'renewal': 'renewals', 'vacancy': 'vacancies'}[k]}"
-                                               for k, n in counts.items() if n)
+        nouns = {"spend": ("spending item", "spending items"), "renewal": ("lease ending", "leases ending"),
+                 "vacancy": ("vacancy", "vacancies")}
+        title = "Property watch: " + ", ".join(f"{n} {nouns[k][n != 1]}" for k, n in counts.items() if n)
         report = AgentProposal(household_id=hh, source=SOURCE, action_type="property.watch", title=title[:200],
                                rationale=f"Managed-property spending of ${SPEND_LIMIT:,.0f} or more, leases ending "
                                          f"within {RENEWAL_DAYS} days, and vacant units. Marking it reviewed changes "
