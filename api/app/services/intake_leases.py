@@ -104,10 +104,40 @@ async def _lease_doc(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", d
     who = tenant.name if tenant else "tenant"
     items: list[dict] = []
 
-    starts_new_term = bool(terms["lease_start"]) and (
+    # The document may describe a different term than the lease it's attached to (an older lease
+    # filed on the current one, say). Compare it with the lease on this unit that starts when it does.
+    attached = lz
+    if terms["lease_start"]:
+        window = (terms["lease_start"] - timedelta(days=5), terms["lease_start"] + timedelta(days=5))
+        same = (await db.execute(select(Lease).where(Lease.unit_id == lz.unit_id,
+                                                     Lease.lease_start.between(*window)))).scalars().all()
+        if same and lz not in same:
+            lz = same[0]
+            checks.append(_check("term", True, f"This document is for the term starting {lz.lease_start}, not the "
+                                               f"lease it's filed on ({attached.lease_start}); compared with that term."))
+
+    earlier_term = (lz is attached and bool(terms["lease_start"]) and terms["lease_end"] is not None
+                    and terms["lease_end"] < lz.lease_start)
+    starts_new_term = lz is attached and bool(terms["lease_start"]) and (
         (lz.lease_end is not None and terms["lease_start"] > lz.lease_end) or
         (kind == "renewal" and terms["lease_start"] > lz.lease_start + timedelta(days=31)))
-    if starts_new_term:
+    if earlier_term:
+        if terms["monthly_rent"] is None:
+            raise IntakeError("This is an earlier term that isn't in the app, but its rent couldn't be read.")
+        items.append({"action_type": "lease.create",
+                      "label": f"Earlier term for {who}: {_m(terms['monthly_rent'])}/mo, "
+                               f"{terms['lease_start']} to {terms['lease_end']}",
+                      "payload": {"unit_id": str(lz.unit_id), "tenant_id": str(lz.tenant_id),
+                                  "lease_start": terms["lease_start"].isoformat(),
+                                  "lease_end": terms["lease_end"].isoformat(), "status": "ended",
+                                  "monthly_rent": str(terms["monthly_rent"]),
+                                  "deposit": str(terms["deposit"]) if terms["deposit"] is not None else None,
+                                  "notes": f"From {doc.row.filename}"}})
+        checks.append(_check("earlier", True, f"This document is an earlier term ({terms['lease_start']} to "
+                                              f"{terms['lease_end']}) that isn't in the app; adding it as an ended "
+                                              "lease keeps past rent and Schedule E history complete."))
+        summary = f"Earlier lease for {who}: {terms['lease_start']} to {terms['lease_end']}"
+    elif starts_new_term:
         if terms["monthly_rent"] is None:
             raise IntakeError("This looks like a new term, but the rent couldn't be read; nothing was proposed.")
         items.append({"action_type": "lease.create",

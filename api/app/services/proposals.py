@@ -428,6 +428,7 @@ class CreateLease(BaseModel):
     move_in_date: date | None = None
     monthly_rent: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
     deposit: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    status: Literal["active", "ended"] = "active"
     notes: str | None = None
 
     @field_validator("tenant_name")
@@ -485,7 +486,7 @@ async def _lease_create_apply(db: AsyncSession, hh: uuid.UUID, p: CreateLease) -
         db.add(tenant)
         await db.flush()
     lz = Lease(unit_id=unit.id, tenant_id=tenant.id, lease_start=p.lease_start, lease_end=p.lease_end,
-               move_in_date=p.move_in_date, monthly_rent=p.monthly_rent, deposit=p.deposit, status="active",
+               move_in_date=p.move_in_date, monthly_rent=p.monthly_rent, deposit=p.deposit, status=p.status,
                notes=p.notes)
     db.add(lz)
     await db.flush()
