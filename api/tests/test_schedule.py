@@ -23,7 +23,13 @@ def test_morning_order():
 
 def test_worker_queue_library_loads():
     """The worker crash-looped once when an image rebuild pulled a kombu that needs a newer redis-py.
-    Creating the transport runs that version check (it doesn't connect)."""
-    from kombu import Connection
+    kombu checks the redis-py version when it builds its client; run that check without connecting."""
+    from kombu.exceptions import VersionMismatch
+    from kombu.transport import redis as kombu_redis
 
-    assert Connection("redis://localhost:6399/0").transport is not None
+    try:
+        kombu_redis.Channel._get_client(object.__new__(kombu_redis.Channel))
+    except VersionMismatch:
+        raise
+    except Exception:  # noqa: BLE001 — anything past the version check is fine here
+        pass
