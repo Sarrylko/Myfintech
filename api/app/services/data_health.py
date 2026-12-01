@@ -128,7 +128,8 @@ async def _tax(db: AsyncSession, hh: uuid.UUID, today: date) -> list[dict]:
         return []
     return [_issue(f"tax:{g['id']}", "tax", TAX_GAP_SEVERITY.get(g["id"], "low"), g["message"],
                    f"Makes the {today.year} tax estimate less accurate.", "/taxes")
-            for g in ctx.get("gaps", [])]
+            for g in ctx.get("gaps", [])
+            if not g["id"].startswith("land:")]   # already listed under Properties
 
 
 async def issues(db: AsyncSession, hh: uuid.UUID, today: date | None = None) -> list[dict]:
