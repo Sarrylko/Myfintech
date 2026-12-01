@@ -671,6 +671,29 @@ async def _crosscheck_revert(db: AsyncSession, hh: uuid.UUID, before: dict | Non
     return {"reviewed": False}
 
 
+# ─── reconciliation.report (findings to review; changes nothing) ─────────────
+
+class ReconciliationFinding(BaseModel):
+    key: str = Field(min_length=1, max_length=200, description="Stable id, so a reviewed finding isn't raised again")
+    section: Literal["payouts", "rent", "fees"]
+    label: str = Field(min_length=1, max_length=300)
+    expected: str | None = None
+    actual: str | None = None
+    difference: str | None = None
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class ReconciliationReport(BaseModel):
+    period: dict = Field(description="{start, end} covered by this run")
+    findings: list[ReconciliationFinding] = Field(min_length=1, max_length=200)
+    matched: list[str] = Field(default_factory=list)
+
+
+async def _recon_preview(db: AsyncSession, hh: uuid.UUID, p: ReconciliationReport) -> dict:
+    return {"summary": f"{len(p.findings)} item(s) to look at, {p.period.get('start')} to {p.period.get('end')}",
+            "findings": [f.model_dump() for f in p.findings], "matched": p.matched, "warnings": []}
+
+
 # ─── Registry ────────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
@@ -710,6 +733,10 @@ ACTION_TYPES: dict[str, ActionType] = {
     "document.crosscheck": ActionType(
         DocumentCrossCheck, "Differences between a tax form and the app, for a person to review (changes nothing)",
         _crosscheck_preview, _crosscheck_apply, _crosscheck_revert),
+    "reconciliation.report": ActionType(
+        ReconciliationReport, "Statement payouts, rent and fees that don't reconcile, for a person to review "
+                              "(changes nothing)",
+        _recon_preview, _crosscheck_apply, _crosscheck_revert),
 }
 
 

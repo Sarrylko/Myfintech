@@ -15,6 +15,7 @@ import {
   approveAgentProposal,
   createAgentKey,
   getAiStatus,
+  runReconciliation,
   listAgentActions,
   listAgentKeys,
   listAgentProposals,
@@ -43,9 +44,61 @@ const ACTION_LABEL: Record<string, string> = {
   "lease.update": "Update lease",
   "lease.create": "New lease",
   "insurance.policy.update": "Update insurance policy",
+  "reconciliation.report": "Reconciliation",
 };
 
 type Finding = { label: string; document_value: string | null; app_value: string | null; difference: string | null; note: string | null };
+
+type ReconFinding = {
+  key: string; section: "payouts" | "rent" | "fees"; label: string;
+  expected: string | null; actual: string | null; difference: string | null; note: string | null;
+};
+const RECON_SECTION: Record<ReconFinding["section"], string> = {
+  payouts: "Statement payouts vs bank",
+  rent: "Rent vs leases",
+  fees: "Manager fees",
+};
+
+function ReconciliationDetails({ preview }: { preview: Record<string, unknown> }) {
+  const findings = (preview.findings as ReconFinding[] | undefined) ?? [];
+  const matched = (preview.matched as string[] | undefined) ?? [];
+  const sections = (["payouts", "rent", "fees"] as const).filter((s) => findings.some((f) => f.section === s));
+  return (
+    <div className="space-y-4">
+      {sections.map((s) => (
+        <div key={s}>
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-content-muted mb-1">{RECON_SECTION[s]}</h4>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="text-content-muted">
+                <tr>
+                  <th className="text-left py-1 pr-3 font-medium">Item</th>
+                  <th className="text-right py-1 pr-3 font-medium">Expected</th>
+                  <th className="text-right py-1 pr-3 font-medium">Found</th>
+                  <th className="text-right py-1 font-medium">Difference</th>
+                </tr>
+              </thead>
+              <tbody>
+                {findings.filter((f) => f.section === s).map((f) => (
+                  <tr key={f.key} className="border-t border-border-subtle align-top">
+                    <td className="py-1.5 pr-3">
+                      <span className="font-medium text-content-primary">{f.label}</span>
+                      {f.note && <span className="block text-content-muted">{f.note}</span>}
+                    </td>
+                    <td className="py-1.5 pr-3 text-right tabular-nums">{f.expected ?? "—"}</td>
+                    <td className="py-1.5 pr-3 text-right tabular-nums text-content-muted">{f.actual ?? "—"}</td>
+                    <td className="py-1.5 text-right tabular-nums font-medium">{f.difference ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))}
+      {matched.length > 0 && <p className="text-xs text-content-muted">✓ {matched.join(" · ")}</p>}
+    </div>
+  );
+}
 
 function CrossCheckDetails({ preview }: { preview: Record<string, unknown> }) {
   const findings = (preview.findings as Finding[] | undefined) ?? [];
@@ -81,6 +134,9 @@ function CrossCheckDetails({ preview }: { preview: Record<string, unknown> }) {
     </div>
   );
 }
+
+// Items that change nothing: one "Mark reviewed" button, no undo
+const REVIEW_ONLY = ["document.crosscheck", "reconciliation.report"];
 
 type Change = { field: string; from: string | null; to: string | null };
 type IntakeItem = { label: string; action_type: string; summary?: string; changes?: Change[] | null; warnings?: string[] };
@@ -168,6 +224,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
   const changes = Array.isArray(preview.changes) ? (preview.changes as Change[]) : null;
   const isIntake = p.action_type === "document.intake";
   const isCheck = p.action_type === "document.crosscheck";
+  const isRecon = p.action_type === "reconciliation.report";
 
   return (
     <div className="space-y-3">
@@ -207,6 +264,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
       {changes && changes.length > 0 && <ChangesTable changes={changes} />}
       {isIntake && <IntakeDetails preview={preview} />}
       {isCheck && <CrossCheckDetails preview={preview} />}
+      {isRecon && <ReconciliationDetails preview={preview} />}
       <details className="text-xs">
         <summary className="cursor-pointer text-content-muted">Exact change (payload)</summary>
         <pre className="mt-2 p-3 bg-subtle rounded-lg overflow-x-auto">{JSON.stringify(p.payload, null, 2)}</pre>
@@ -247,7 +305,7 @@ function ProposalCard({ p, onChanged }: { p: AgentProposal; onChanged: () => voi
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 mb-1">
             <Badge variant={STATUS_VARIANT[p.status]}>
-              {p.action_type === "document.crosscheck" && p.status === "applied" ? "reviewed" : p.status}
+              {REVIEW_ONLY.includes(p.action_type) && p.status === "applied" ? "reviewed" : p.status}
             </Badge>
             <Badge variant="purple">{ACTION_LABEL[p.action_type] ?? p.action_type}</Badge>
           </div>
@@ -259,12 +317,12 @@ function ProposalCard({ p, onChanged }: { p: AgentProposal; onChanged: () => voi
           </p>
         </div>
         <div className="flex gap-2 shrink-0">
-          {p.status === "pending" && p.action_type === "document.crosscheck" && (
+          {p.status === "pending" && REVIEW_ONLY.includes(p.action_type) && (
             <Button size="sm" loading={busy === "approve"} disabled={!!busy} onClick={() => run("approve")}>
               Mark reviewed
             </Button>
           )}
-          {p.status === "pending" && p.action_type !== "document.crosscheck" && (
+          {p.status === "pending" && !REVIEW_ONLY.includes(p.action_type) && (
             <>
               <Button size="sm" loading={busy === "approve"} disabled={!!busy} onClick={() => run("approve")}>
                 Approve
@@ -274,7 +332,7 @@ function ProposalCard({ p, onChanged }: { p: AgentProposal; onChanged: () => voi
               </Button>
             </>
           )}
-          {p.status === "applied" && p.action_type !== "document.crosscheck" && (
+          {p.status === "applied" && !REVIEW_ONLY.includes(p.action_type) && (
             <Button size="sm" variant="secondary" loading={busy === "revert"} disabled={!!busy} onClick={() => run("revert")}>
               Undo
             </Button>
@@ -298,6 +356,8 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
   const [filter, setFilter] = useState<AgentProposalStatus | "all">("pending");
   const [items, setItems] = useState<AgentProposal[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reconBusy, setReconBusy] = useState(false);
+  const [reconMsg, setReconMsg] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setError(null);
@@ -312,9 +372,37 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
 
   useEffect(load, [load]);
 
+  async function reconcile() {
+    setReconBusy(true);
+    setReconMsg(null);
+    try {
+      const r = await runReconciliation();
+      setReconMsg(
+        r.new_findings
+          ? `${r.new_findings} new item(s) to look at, through ${r.period.end}.`
+          : `Everything reconciles through ${r.period.end}` +
+              (r.already_reviewed ? ` (${r.already_reviewed} item(s) you've already reviewed).` : "."),
+      );
+      load();
+    } catch (e) {
+      setReconMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReconBusy(false);
+    }
+  }
+
   const filters: (AgentProposalStatus | "all")[] = ["pending", "applied", "rejected", "failed", "reverted", "all"];
   return (
     <div>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <p className="text-xs text-content-muted">
+          Reconciliation runs on the 20th and after each owner statement.
+          {reconMsg && <span className="block text-content-secondary">{reconMsg}</span>}
+        </p>
+        <Button size="sm" variant="secondary" loading={reconBusy} onClick={reconcile}>
+          Run reconciliation
+        </Button>
+      </div>
       <div className="flex flex-wrap gap-2 mb-4">
         {filters.map((f) => (
           <button

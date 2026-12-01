@@ -25,6 +25,11 @@ celery_app.conf.update(
 
 # ─── Scheduled tasks ──────────────────────────
 celery_app.conf.beat_schedule = {
+    # Reconciliation agent: statements vs bank, rent vs leases, manager fees (after payouts land)
+    "reconcile-monthly": {
+        "task": "app.services.reconciliation.reconcile_all",
+        "schedule": crontab(day_of_month=20, hour=14, minute=0),
+    },
     "sync-transactions-daily": {
         "task": "app.services.sync.sync_all_items",
         "schedule": crontab(hour=6, minute=0),
@@ -91,4 +96,5 @@ celery_app.conf.include = [
     "app.services.financial_picture",
     "app.services.receipt_tasks",
     "app.services.document_intake",
+    "app.services.reconciliation",
 ]

@@ -628,6 +628,17 @@ async def _supersede_salary(db: AsyncSession, hh: uuid.UUID, built: dict) -> str
     return None
 
 
+def _after_statement(dtype: str, hh: uuid.UUID) -> None:
+    """A newly read owner statement can change the reconciliation; rerun it."""
+    if dtype != "owner_statement":
+        return
+    try:
+        from app.services.reconciliation import reconcile_household
+        reconcile_household.delay(str(hh))
+    except Exception as e:  # noqa: BLE001 — reconciliation also runs monthly
+        log.warning("Couldn't queue reconciliation after a statement: %s", e)
+
+
 async def _reset(db: AsyncSession, row: DocumentIntake) -> None:
     """Roll back a failed attempt and reload the intake row (async sessions can't lazy-load)."""
     await db.rollback()
@@ -664,6 +675,7 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
         else:
             if not built["items"]:
                 await _set(db, row, status="no_changes", summary=built["summary"])
+                _after_statement(dtype, hh)
                 return row
             if dtype in SALARY_TYPES:
                 ahead = await _supersede_salary(db, hh, built)
@@ -697,6 +709,7 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
         db.add(proposal)
         await db.flush()
         await _set(db, row, status="proposed", proposal_id=proposal.id, summary=built["summary"])
+        _after_statement(dtype, hh)
         return row
     except local_llm.LocalLLMUnavailable:
         await _reset(db, row)

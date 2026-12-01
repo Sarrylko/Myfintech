@@ -3650,6 +3650,20 @@ export async function getAiStatus(): Promise<AiStatus> {
   return apiFetch<AiStatus>("/api/v1/ai/status");
 }
 
+// ─── Reconciliation agent ─────────────────────
+export interface ReconciliationResult {
+  period: { start: string; end: string };
+  new_findings: number;
+  already_reviewed: number;
+  matched: string[];
+  report_id: string | null;
+  categorize_id: string | null;
+}
+
+export async function runReconciliation(): Promise<ReconciliationResult> {
+  return apiFetch<ReconciliationResult>("/api/v1/reconciliation/run", { method: "POST" });
+}
+
 // ─── Document intake agent ────────────────────
 export type DocumentIntakeStatus =
   | "queued" | "running" | "waiting_ai" | "proposed" | "no_changes" | "unsupported" | "failed";
