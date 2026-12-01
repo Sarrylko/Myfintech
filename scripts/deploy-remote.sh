@@ -24,7 +24,9 @@ if on MIGRATE; then
   docker compose exec -T api sh -c 'cd /app && PYTHONPATH=/app alembic upgrade head' </dev/null
 fi
 if on RESTART_API; then docker compose restart api worker scheduler; fi
-if on RELOAD_PROXY; then docker compose exec -T proxy caddy reload --config /etc/caddy/Caddyfile </dev/null; fi
+# The Caddyfile is a single-file bind mount: git replaces the file on checkout, so a
+# reload would re-read the old inode. Restart to remount it.
+if on RELOAD_PROXY; then docker compose restart proxy; fi
 
 for _ in $(seq 1 30); do
   if docker compose exec -T api python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health').status==200 else 1)" </dev/null 2>/dev/null; then
