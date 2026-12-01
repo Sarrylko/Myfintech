@@ -79,14 +79,16 @@ async def _api(ctx: Context, method: str, path: str, params: dict | None = None,
 
 
 def _fit(data: Any, note: str = "") -> Any:
-    """Keep results inside the model's context: trim long lists and say so."""
+    """One JSON object per result (lists become {count, items}), trimmed to fit the model's context."""
     text = json.dumps(data, default=str)
+    if isinstance(data, list):
+        if len(text) <= MAX_CHARS:
+            return {"count": len(data), "items": data}
+        keep = max(1, int(len(data) * MAX_CHARS / len(text)))
+        return {"count": len(data), "items": data[:keep], "truncated": True,
+                "note": note or "Result trimmed; narrow the request (dates, filters) to see more."}
     if len(text) <= MAX_CHARS:
         return data
-    if isinstance(data, list):
-        keep = max(1, int(len(data) * MAX_CHARS / len(text)))
-        return {"items": data[:keep], "truncated": True, "total_items": len(data),
-                "note": note or "Result trimmed; narrow the request (dates, filters) to see more."}
     return {"truncated": True, "note": note or "Result too large; narrow the request.",
             "preview": text[:MAX_CHARS]}
 
@@ -96,7 +98,7 @@ def _fit(data: Any, note: str = "") -> Any:
 @mcp.tool(annotations=READ)
 async def list_household_members(ctx: Context) -> Any:
     """People in the household (ids are needed for W-2 / salary proposals)."""
-    return await _api(ctx, "GET", "/users/household/members")
+    return _fit(await _api(ctx, "GET", "/users/household/members"))
 
 
 @mcp.tool(annotations=READ)
@@ -108,7 +110,7 @@ async def list_accounts(ctx: Context) -> Any:
 @mcp.tool(annotations=READ)
 async def get_account_sync_health(ctx: Context) -> Any:
     """Which bank/brokerage connections are stale or failing."""
-    return await _api(ctx, "GET", "/accounts/sync-health")
+    return _fit(await _api(ctx, "GET", "/accounts/sync-health"))
 
 
 @mcp.tool(annotations=READ)
@@ -161,19 +163,21 @@ async def search_transactions(ctx: Context, start_date: date | None = None, end_
             "is_property_expense": t.get("is_property_expense"), "is_business": t.get("is_business"),
         })
     shown = out[: max(1, min(limit, 1000))]
-    return {"count": len(out), "shown": len(shown), "transactions": _fit(shown)}
+    fitted = _fit(shown)
+    return {"count": len(out), "shown": len(fitted["items"]), "truncated": fitted.get("truncated", False),
+            "transactions": fitted["items"]}
 
 
 @mcp.tool(annotations=READ)
 async def list_categories(ctx: Context) -> Any:
     """Spending/income categories with ids (needed for propose_categorize_transactions)."""
-    return await _api(ctx, "GET", "/categories/")
+    return _fit(await _api(ctx, "GET", "/categories/"))
 
 
 @mcp.tool(annotations=READ)
 async def list_budgets(ctx: Context, year: int | None = None, month: int | None = None) -> Any:
     """Budgets and how much of each has been spent."""
-    return await _api(ctx, "GET", "/budgets/", {"year": year, "month": month})
+    return _fit(await _api(ctx, "GET", "/budgets/", {"year": year, "month": month}))
 
 
 @mcp.tool(annotations=READ)
@@ -187,7 +191,7 @@ async def list_recurring_payments(ctx: Context) -> Any:
 @mcp.tool(annotations=READ)
 async def list_properties(ctx: Context) -> Any:
     """Properties (home and rentals) with ids, values and owning entity."""
-    return await _api(ctx, "GET", "/properties/")
+    return _fit(await _api(ctx, "GET", "/properties/"))
 
 
 @mcp.tool(annotations=READ)
@@ -205,19 +209,19 @@ async def get_rental_portfolio_report(ctx: Context, year: int | None = None) -> 
 @mcp.tool(annotations=READ)
 async def list_leases(ctx: Context, status: str | None = None) -> Any:
     """Leases with tenant, unit, dates, rent and deposit. status: active | ended."""
-    return await _api(ctx, "GET", "/leases/", {"status": status})
+    return _fit(await _api(ctx, "GET", "/leases/", {"status": status}))
 
 
 @mcp.tool(annotations=READ)
 async def list_tenants(ctx: Context) -> Any:
     """Tenants and their contact details."""
-    return await _api(ctx, "GET", "/tenants/")
+    return _fit(await _api(ctx, "GET", "/tenants/"))
 
 
 @mcp.tool(annotations=READ)
 async def list_lease_payments(ctx: Context, lease_id: str) -> Any:
     """Rent payments recorded against a lease."""
-    return await _api(ctx, "GET", f"/leases/{lease_id}/payments")
+    return _fit(await _api(ctx, "GET", f"/leases/{lease_id}/payments"))
 
 
 @mcp.tool(annotations=READ)
@@ -232,13 +236,13 @@ async def list_property_expenses(ctx: Context, property_id: str, year: int | Non
 @mcp.tool(annotations=READ)
 async def list_property_costs(ctx: Context, property_id: str) -> Any:
     """A property's recurring costs: property tax, insurance, HOA."""
-    return await _api(ctx, "GET", f"/properties/{property_id}/costs")
+    return _fit(await _api(ctx, "GET", f"/properties/{property_id}/costs"))
 
 
 @mcp.tool(annotations=READ)
 async def list_loans(ctx: Context) -> Any:
     """Mortgages and other loans with balances, rates and payments."""
-    return await _api(ctx, "GET", "/loans")
+    return _fit(await _api(ctx, "GET", "/loans"))
 
 
 # ─── Tax ─────────────────────────────────────────────────────────────────────
@@ -247,25 +251,25 @@ async def list_loans(ctx: Context) -> Any:
 async def get_tax_projection(ctx: Context, year: int | None = None) -> Any:
     """Projected federal + state tax for the year: income, deductions, tax, withholding, refund/owed,
     safe harbor, brackets, and the data gaps that limit accuracy."""
-    return await _api(ctx, "GET", "/tax/projection", {"year": year})
+    return _fit(await _api(ctx, "GET", "/tax/projection", {"year": year}))
 
 
 @mcp.tool(annotations=READ)
 async def get_tax_opportunities(ctx: Context, year: int | None = None) -> Any:
     """Ranked ways to lower this year's tax, with estimated savings."""
-    return await _api(ctx, "GET", "/tax/opportunities", {"year": year})
+    return _fit(await _api(ctx, "GET", "/tax/opportunities", {"year": year}))
 
 
 @mcp.tool(annotations=READ)
 async def get_tax_checklist(ctx: Context, year: int | None = None) -> Any:
     """Tax documents expected for the year and which are still missing."""
-    return await _api(ctx, "GET", "/tax/checklist", {"year": year})
+    return _fit(await _api(ctx, "GET", "/tax/checklist", {"year": year}))
 
 
 @mcp.tool(annotations=READ)
 async def get_tax_profile(ctx: Context, year: int | None = None) -> Any:
     """Filing status, dependents, prior-year AGI/tax and other tax settings."""
-    return await _api(ctx, "GET", "/tax/profile", {"year": year})
+    return _fit(await _api(ctx, "GET", "/tax/profile", {"year": year}))
 
 
 @mcp.tool(annotations=READ)
@@ -277,7 +281,7 @@ async def get_rental_tax_export(ctx: Context, year: int) -> Any:
 @mcp.tool(annotations=READ)
 async def get_salary_withholdings(ctx: Context, year: int | None = None) -> Any:
     """Full-year W-2 figures per person (wages, withholding, 401k, HSA…)."""
-    return await _api(ctx, "GET", "/salary/withholdings", {"year": year})
+    return _fit(await _api(ctx, "GET", "/salary/withholdings", {"year": year}))
 
 
 # ─── Investments ─────────────────────────────────────────────────────────────
@@ -295,7 +299,7 @@ async def get_holdings(ctx: Context, account_ids: list[str] | None = None) -> An
         accounts = await _api(ctx, "GET", "/accounts/")
         account_ids = [a["id"] for a in accounts if a.get("type") == "investment"]
     if not account_ids:
-        return []
+        return _fit([])
     return _fit(await _api(ctx, "GET", "/accounts/holdings", {"account_ids": account_ids}))
 
 
@@ -316,13 +320,13 @@ async def get_investment_history(ctx: Context, days: int = 365) -> Any:
 @mcp.tool(annotations=READ)
 async def get_retirement_projection(ctx: Context) -> Any:
     """Retirement readiness: projected savings, income need, scenarios and success rate."""
-    return await _api(ctx, "GET", "/retirement/projection")
+    return _fit(await _api(ctx, "GET", "/retirement/projection"))
 
 
 @mcp.tool(annotations=READ)
 async def list_goals(ctx: Context) -> Any:
     """Savings goals and progress."""
-    return await _api(ctx, "GET", "/goals/")
+    return _fit(await _api(ctx, "GET", "/goals/"))
 
 
 @mcp.tool(annotations=READ)
@@ -334,7 +338,7 @@ async def list_insurance_policies(ctx: Context, active_only: bool = True) -> Any
 @mcp.tool(annotations=READ)
 async def list_business_entities(ctx: Context) -> Any:
     """LLCs and trusts as a tree, with ownership and what each holds."""
-    return await _api(ctx, "GET", "/business-entities/tree")
+    return _fit(await _api(ctx, "GET", "/business-entities/tree"))
 
 
 @mcp.tool(annotations=READ)
