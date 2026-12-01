@@ -6,6 +6,7 @@ import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import DataHealth from "@/components/DataHealth";
+import AgentKillSwitch from "@/components/AgentKillSwitch";
 import {
   AgentAction,
   AgentKey,
@@ -999,6 +1000,7 @@ export default function AgentsPage() {
         title="AI Agents"
         subtitle="Agents read your data through keys you control. Every change they suggest waits here for approval."
       />
+      <AgentKillSwitch />
       <div className="flex gap-1 border-b border-border-subtle mb-6">
         {tabs.map((t) => (
           <button

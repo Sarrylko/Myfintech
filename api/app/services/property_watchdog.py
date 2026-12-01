@@ -31,6 +31,7 @@ from app.models.rental import Lease, Tenant, Unit
 from app.services import local_llm
 from app.services.proposals import ACTION_TYPES, parse_payload
 from app.worker import celery_app
+from app.services.agent_control import AgentsPaused, ensure_running, ensure_under_cap
 
 log = logging.getLogger(__name__)
 
@@ -191,6 +192,7 @@ async def _reviewed_keys(db: AsyncSession, hh: uuid.UUID) -> set[str]:
 
 async def watch(db: AsyncSession, hh: uuid.UUID, today: date | None = None, drafts: bool = True) -> dict:
     """Run the checks and file a report if anything new turned up. Commits."""
+    await ensure_running(db, hh)
     today = today or date.today()
     by_unit = await _leases(db, hh)
     items = await _spend(db, hh, today) + _renewals(by_unit, today) + _vacancies(by_unit, today)
@@ -239,7 +241,11 @@ def watch_household(household_id: str) -> dict:
         finally:
             await engine.dispose()
 
-    result = asyncio.run(_go())
+    try:
+        result = asyncio.run(_go())
+    except AgentsPaused:
+        log.info("Property watch for %s skipped: agents are paused", household_id)
+        return {"paused": True}
     log.info("Property watch for %s: %s", household_id, result)
     return result
 

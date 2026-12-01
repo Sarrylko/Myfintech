@@ -52,6 +52,7 @@ const LABEL: Record<DocumentIntake["status"], string> = {
   no_changes: "Up to date",
   unsupported: "Not supported",
   failed: "Intake failed",
+  paused: "Agents paused",
 };
 
 const COLOR: Record<DocumentIntake["status"], string> = {
@@ -62,6 +63,7 @@ const COLOR: Record<DocumentIntake["status"], string> = {
   no_changes: "bg-green-100 text-green-700",
   unsupported: "bg-gray-100 text-gray-500",
   failed: "bg-red-100 text-red-700",
+  paused: "bg-gray-100 text-gray-600",
 };
 
 /** Status chip plus a Run / Re-run button for a document the intake agent can read. */

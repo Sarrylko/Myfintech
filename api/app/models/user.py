@@ -29,6 +29,8 @@ class Household(Base):
     category_report_types: Mapped[dict] = mapped_column(
         JSONB, default=dict, server_default=text("'{}'::jsonb")
     )
+    # Kill switch: refuse every agent key and skip every built-in agent (AI Agents page)
+    agents_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=text("now()"),

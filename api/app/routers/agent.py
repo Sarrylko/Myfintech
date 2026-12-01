@@ -26,6 +26,8 @@ from app.core.database import get_db
 from app.core.deps import get_current_user, get_human_user
 from app.models.agent import AgentAction, AgentKey, AgentProposal
 from app.models.user import User
+from app.models.user import Household
+from app.services.agent_control import BUILTIN_DAILY_CAP, KEY_DAILY_CAP, DailyCapReached, ensure_under_cap
 from app.services.proposals import ACTION_TYPES, ProposalError, parse_payload
 
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -110,6 +112,12 @@ async def create_proposal(
     )).scalar_one()
     if pending >= MAX_PENDING:
         raise HTTPException(429, f"{pending} proposals are already waiting for review")
+    key_id = agent_key_id(request)
+    if key_id:
+        try:
+            await ensure_under_cap(db, user.household_id, key_id=key_id)
+        except DailyCapReached as e:
+            raise HTTPException(429, str(e))
     try:
         payload = parse_payload(body.action_type, body.payload)
         preview = await ACTION_TYPES[body.action_type].preview(db, user.household_id, payload)
@@ -262,6 +270,28 @@ async def revoke_key(key_id: uuid.UUID, user: User = Depends(get_human_user), db
 
 
 # ─── Audit log ───────────────────────────────────────────────────────────────
+
+# ─── Kill switch ─────────────────────────────────────────────────────────────
+
+class PauseBody(BaseModel):
+    paused: bool
+
+
+@router.get("/pause")
+async def get_pause(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    paused = (await db.execute(select(Household.agents_paused).where(Household.id == user.household_id))).scalar()
+    return {"paused": bool(paused), "key_daily_cap": KEY_DAILY_CAP, "builtin_daily_cap": BUILTIN_DAILY_CAP}
+
+
+@router.put("/pause")
+async def set_pause(body: PauseBody, user: User = Depends(get_human_user), db: AsyncSession = Depends(get_db)):
+    hh = (await db.execute(select(Household).where(Household.id == user.household_id))).scalar_one()
+    hh.agents_paused = body.paused
+    db.add(AgentAction(household_id=user.household_id, user_id=user.id, kind="pause" if body.paused else "resume",
+                       detail="All agents paused" if body.paused else "Agents resumed"))
+    await db.commit()
+    return {"paused": hh.agents_paused}
+
 
 @router.get("/actions")
 async def list_actions(

@@ -26,6 +26,7 @@ from app.services import local_llm
 from app.services.proposals import ACTION_TYPES, ProposalError, parse_payload
 from app.services.taxonomy import UNCATEGORIZED, all_labels, label_for
 from app.worker import celery_app
+from app.services.agent_control import AgentsPaused, ensure_running, DailyCapReached, ensure_under_cap
 
 log = logging.getLogger(__name__)
 
@@ -182,6 +183,7 @@ async def _ask(merchant: str, group: list[tuple[Transaction, Account | None]], l
 async def categorize(db: AsyncSession, hh: uuid.UUID, since: date) -> dict:
     """Propose categories for uncategorized transactions since `since`. Commits each proposal.
     Raises local_llm.LocalLLMUnavailable if the local model isn't answering."""
+    await ensure_running(db, hh)
     custom = (await db.execute(select(Category).where(Category.household_id == hh))).scalars().all()
     names = {c.id: c.name for c in custom}
     labels = all_labels([label_for(c.name, names.get(c.parent_id)) for c in custom])
@@ -196,6 +198,11 @@ async def categorize(db: AsyncSession, hh: uuid.UUID, since: date) -> dict:
     stats = {"merchants": len(groups), "transactions": sum(len(g) for g in groups.values()),
              "proposed": 0, "unsure": 0, "over_limit": max(0, len(groups) - MAX_MERCHANTS)}
     for merchant, group in ordered[:MAX_MERCHANTS]:
+        try:
+            await ensure_under_cap(db, hh, source=SOURCE)
+        except DailyCapReached:
+            stats["capped"] = True
+            break
         answer = await _ask(merchant, group, labels, _examples(index, merchant))
         label = _fix_label(answer.get("category"), labels)
         if label and not _direction_ok(label, group):
@@ -272,6 +279,9 @@ def run_categorizer(self, household_id: str, since: str | None = None) -> dict:
         result = asyncio.run(_go())
     except local_llm.LocalLLMUnavailable as e:
         raise self.retry(exc=e)
+    except AgentsPaused:
+        log.info("Categorizer for %s skipped: agents are paused", household_id)
+        return {"paused": True}
     log.info("Categorizer for %s since %s: %s", household_id, start, result)
     return result
 

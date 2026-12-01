@@ -37,6 +37,7 @@ from app.models.rental import Lease, Payment, Tenant, Unit
 from app.services.document_intake import _date, _m, _match_property, _num, _words
 from app.services.proposals import parse_payload, ACTION_TYPES
 from app.worker import celery_app
+from app.services.agent_control import AgentsPaused, ensure_running, ensure_under_cap
 
 log = logging.getLogger(__name__)
 
@@ -389,6 +390,7 @@ async def _categorize_deposits(db: AsyncSession, hh: uuid.UUID, txns: list[Trans
 
 async def reconcile(db: AsyncSession, hh: uuid.UUID, today: date | None = None) -> dict:
     """Run every check, file the report (new findings only) and the categorize proposal. Commits."""
+    await ensure_running(db, hh)
     today = today or date.today()
     findings: list[dict] = []
     matched: list[str] = []
@@ -409,6 +411,7 @@ async def reconcile(db: AsyncSession, hh: uuid.UUID, today: date | None = None) 
 
     report = None
     if new:
+        await ensure_under_cap(db, hh, source=SOURCE)
         payload = parse_payload("reconciliation.report", {"period": period, "findings": new, "matched": matched})
         preview = await ACTION_TYPES["reconciliation.report"].preview(db, hh, payload)
         report = AgentProposal(household_id=hh, source=SOURCE, action_type="reconciliation.report",
@@ -437,7 +440,11 @@ def reconcile_household(household_id: str) -> dict:
         finally:
             await engine.dispose()
 
-    result = asyncio.run(_go())
+    try:
+        result = asyncio.run(_go())
+    except AgentsPaused:
+        log.info("Reconciliation for %s skipped: agents are paused", household_id)
+        return {"paused": True}
     log.info("Reconciliation for %s: %s", household_id, result)
     return result
 

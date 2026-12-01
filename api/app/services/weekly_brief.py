@@ -22,6 +22,7 @@ from app.models.tax_profile import TaxSnapshot
 from app.services import data_health, local_llm, property_watchdog, tax_watcher
 from app.services.proposals import ACTION_TYPES, parse_payload
 from app.worker import celery_app
+from app.services.agent_control import AgentsPaused, ensure_running, ensure_under_cap
 
 log = logging.getLogger(__name__)
 
@@ -155,6 +156,7 @@ async def build(db: AsyncSession, hh: uuid.UUID, today: date | None = None) -> d
 
 
 async def publish(db: AsyncSession, hh: uuid.UUID, today: date | None = None) -> dict:
+    await ensure_running(db, hh)
     brief = await build(db, hh, today)
     for old in (await db.execute(select(AgentProposal).where(
             AgentProposal.household_id == hh, AgentProposal.action_type == "weekly.brief",
@@ -192,5 +194,7 @@ def publish_all() -> None:
     for hh in ids:
         try:
             asyncio.run(_go(hh))
+        except AgentsPaused:
+            log.info("Weekly brief for %s skipped: agents are paused", hh)
         except Exception as e:  # noqa: BLE001 — one household's failure shouldn't stop the rest
             log.warning("Weekly brief failed for %s: %s", hh, e)

@@ -219,11 +219,30 @@ GENERIC = {"bank", "na", "n", "a", "inc", "llc", "corp", "corporation", "company
            "investments", "investment", "securities", "brokerage", "group", "the", "of", "and", "trust", "fsb",
            "national", "association", "federal", "credit", "union", "llp", "holdings"}
 
+# 1099s are often issued under the parent or clearing firm's name, not the brand on the account
+PAYER_ALIASES = {
+    "morgan stanley": {"etrade", "trade"},            # E*Trade is part of Morgan Stanley
+    "national financial services": {"fidelity"},       # Fidelity's clearing firm
+    "fidelity": {"fidelity"},
+    "pershing": {"pershing"},
+    "apex clearing": {"robinhood", "webull", "sofi"},
+    "discover": {"discover"},
+}
+
+
+def _payer_words(payer: str | None) -> set[str]:
+    words = _words(payer) - GENERIC
+    low = (payer or "").lower()
+    for name, aliases in PAYER_ALIASES.items():
+        if name in low:
+            words |= aliases
+    return words
+
 
 async def _payer_accounts(db: AsyncSession, hh: uuid.UUID, payer: str | None, last4: str | None) -> list[Account]:
     rows = (await db.execute(select(Account, PlaidItem.institution_name).outerjoin(
         PlaidItem, PlaidItem.id == Account.plaid_item_id).where(Account.household_id == hh))).all()
-    want = _words(payer) - GENERIC
+    want = _payer_words(payer)
     out = []
     for acct, inst in rows:
         names = _words(" ".join(filter(None, [acct.institution_name, inst, acct.name, acct.official_name]))) - GENERIC

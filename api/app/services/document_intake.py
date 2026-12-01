@@ -32,6 +32,7 @@ from app.models.rental import Lease, Payment, Tenant, Unit
 from app.models.user import User
 from app.services import document_qa, local_llm
 from app.services.pdf_extractor import extract_pdf_text
+from app.services.agent_control import PAUSED_MESSAGE, DailyCapReached, agents_paused, ensure_under_cap
 from app.services.proposals import ACTION_TYPES, ProposalError, parse_payload
 from app.services.tax_tables import table_for
 from app.worker import celery_app
@@ -650,8 +651,11 @@ async def _reset(db: AsyncSession, row: DocumentIntake) -> None:
 async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
     """Read the document and create the proposal. Raises LocalLLMUnavailable so the task can retry."""
     row = (await db.execute(select(DocumentIntake).where(DocumentIntake.id == intake_id))).scalar_one()
-    await _set(db, row, status="running", attempts=row.attempts + 1, error=None)
     hh = row.household_id
+    if await agents_paused(db, hh):
+        await _set(db, row, status="paused", summary=PAUSED_MESSAGE)
+        return row
+    await _set(db, row, status="running", attempts=row.attempts + 1, error=None)
     try:
         doc = await document_qa._load(db, hh, row.doc_kind, row.doc_id)
         dtype = intake_type(row.doc_kind, getattr(doc.row, "category", None), doc.row)
@@ -705,6 +709,7 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
                 AgentProposal.status == "pending")
             .values(status="rejected", error="Replaced by a newer intake run", decided_at=datetime.now(timezone.utc))
         )
+        await ensure_under_cap(db, hh, source=SOURCE)
         proposal = AgentProposal(household_id=hh, agent_key_id=None, source=SOURCE, action_type=action,
                                  title=built["title"], rationale=built["rationale"],
                                  payload=parsed.model_dump(mode="json"), preview=preview)
@@ -717,7 +722,8 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
         await _reset(db, row)
         await _set(db, row, status="waiting_ai", summary="Waiting for the local AI (is the GPU PC on?)")
         raise
-    except (IntakeError, ProposalError, ValidationError, LookupError, document_qa.DocumentQAError) as e:
+    except (IntakeError, ProposalError, ValidationError, LookupError, document_qa.DocumentQAError,
+            DailyCapReached) as e:
         await _reset(db, row)
         await _set(db, row, status="failed", error=str(e)[:2000])
         return row

@@ -51,3 +51,7 @@ anthropic>=0.40.0
 google-auth>=2.23.0
 google-auth-oauthlib>=1.1.0
 google-api-python-client>=2.100.0
+
+# ─── Tests (run on the server before every deploy: scripts/test-remote.sh) ─
+pytest==8.3.3
+pytest-asyncio==0.24.0

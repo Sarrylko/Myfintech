@@ -23,6 +23,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.agent import AgentKey
+from app.services.agent_control import PAUSED_MESSAGE, agents_paused
 from app.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,10 @@ async def authenticate_agent(request: Request, db: AsyncSession) -> User:
     request.state.agent_key_id = agent.id
     request.state.agent_household_id = agent.household_id
     request.state.agent_user_id = agent.user_id
+
+    # Kill switch: every key is refused while the household has paused its agents
+    if await agents_paused(db, agent.household_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PAUSED_MESSAGE)
 
     # scope["path"] is the decoded path the router matches, so encoded variants can't slip past
     error = access_error(request.method, request.scope.get("path") or request.url.path, list(agent.scopes or []))

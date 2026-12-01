@@ -32,6 +32,7 @@ from app.services import document_qa, local_llm
 from app.services.proposals import ACTION_TYPES, parse_payload
 from app.services.tax_projection import gather_inputs
 from app.worker import celery_app
+from app.services.agent_control import AgentsPaused, ensure_running, ensure_under_cap
 
 log = logging.getLogger(__name__)
 
@@ -179,6 +180,7 @@ async def _land_fix(db: AsyncSession, hh: uuid.UUID, prop: Property) -> dict | N
 
 async def suggest_fixes(db: AsyncSession, hh: uuid.UUID, today: date | None = None) -> dict:
     """File approvable proposals for issues the household's own data can answer. Commits."""
+    await ensure_running(db, hh)
     today = today or date.today()
     made, skipped = [], []
     for issue in await issues(db, hh, today):
@@ -204,6 +206,7 @@ async def suggest_fixes(db: AsyncSession, hh: uuid.UUID, today: date | None = No
             title, rationale = issue["title"].replace("but still active", "→ mark ended"), issue["detail"]
         else:
             continue
+        await ensure_under_cap(db, hh, source=SOURCE)
         parsed = parse_payload(action, payload)
         preview = await ACTION_TYPES[action].preview(db, hh, parsed)
         db.add(AgentProposal(household_id=hh, source=SOURCE, action_type=action, title=title[:200],
@@ -233,4 +236,7 @@ def suggest_all() -> None:
             await eng.dispose()
 
     for hh in ids:
-        log.info("Data quality fixes for %s: %s", hh, asyncio.run(_go(hh)))
+        try:
+            log.info("Data quality fixes for %s: %s", hh, asyncio.run(_go(hh)))
+        except AgentsPaused:
+            log.info("Data quality fixes for %s skipped: agents are paused", hh)

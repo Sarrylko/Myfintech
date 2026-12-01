@@ -396,19 +396,37 @@ class UpdateLease(BaseModel):
     status: Literal["active", "ended"] | None = None
 
 
+def _snap(v: Any) -> str | None:
+    """A stable text form for comparing values over time: money always with two decimals, so a
+    value read back from the database (2150.00) equals the one that was set (2150)."""
+    if v is None:
+        return None
+    return _money(v) if isinstance(v, Decimal) else str(v)
+
+
+def _same(a: str | None, b: str | None) -> bool:
+    """Equal as numbers when both are numbers (older proposals saved '2150', newer '2150.00')."""
+    if a == b:
+        return True
+    try:
+        return a is not None and b is not None and Decimal(a) == Decimal(b)
+    except ArithmeticError:
+        return False
+
+
 def _lease_snapshot(lz: Lease) -> dict:
-    return {f: (str(getattr(lz, f)) if getattr(lz, f) is not None else None) for f in LEASE_FIELDS}
+    return {f: _snap(getattr(lz, f)) for f in LEASE_FIELDS}
 
 
 def _lease_changes(lz: Lease, p: UpdateLease) -> dict[str, Any]:
     now = _lease_snapshot(lz)
-    return {f: v for f in LEASE_FIELDS if (v := getattr(p, f)) is not None and now[f] != str(v)}
+    return {f: v for f in LEASE_FIELDS if (v := getattr(p, f)) is not None and now[f] != _snap(v)}
 
 
 async def _lease_update_preview(db: AsyncSession, hh: uuid.UUID, p: UpdateLease) -> dict:
     lz, prop, tenant = await _lease(db, hh, p.lease_id)
     now = _lease_snapshot(lz)
-    changes = [{"field": f, "from": now[f], "to": str(v)} for f, v in _lease_changes(lz, p).items()]
+    changes = [{"field": f, "from": now[f], "to": _snap(v)} for f, v in _lease_changes(lz, p).items()]
     return {
         "summary": f"Update {tenant.name if tenant else 'the'} lease at {prop.address} ({len(changes)} change(s))",
         "changes": changes,
@@ -428,7 +446,7 @@ async def _lease_update_apply(db: AsyncSession, hh: uuid.UUID, p: UpdateLease) -
 async def _lease_update_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
     lz, _, _ = await _lease(db, hh, uuid.UUID(after["lease_id"]))
     now = _lease_snapshot(lz)
-    if any(now[f] != after[f] for f in LEASE_FIELDS):
+    if any(not _same(now[f], after.get(f)) for f in LEASE_FIELDS):
         raise ProposalError("This lease was edited after the proposal was applied; revert it by hand.")
     for f in LEASE_FIELDS:
         raw = (before or {}).get(f)
@@ -570,18 +588,18 @@ async def _policy(db: AsyncSession, hh: uuid.UUID, policy_id: uuid.UUID) -> Insu
 
 
 def _policy_snapshot(pol: InsurancePolicy) -> dict:
-    return {f: (str(getattr(pol, f)) if getattr(pol, f) is not None else None) for f in POLICY_FIELDS}
+    return {f: _snap(getattr(pol, f)) for f in POLICY_FIELDS}
 
 
 def _policy_changes(pol: InsurancePolicy, p: UpdatePolicy) -> dict[str, Any]:
     now = _policy_snapshot(pol)
-    return {f: v for f in POLICY_FIELDS if (v := getattr(p, f)) is not None and now[f] != str(v)}
+    return {f: v for f in POLICY_FIELDS if (v := getattr(p, f)) is not None and now[f] != _snap(v)}
 
 
 async def _policy_preview(db: AsyncSession, hh: uuid.UUID, p: UpdatePolicy) -> dict:
     pol = await _policy(db, hh, p.policy_id)
     now = _policy_snapshot(pol)
-    changes = [{"field": f, "from": now[f], "to": str(v)} for f, v in _policy_changes(pol, p).items()]
+    changes = [{"field": f, "from": now[f], "to": _snap(v)} for f, v in _policy_changes(pol, p).items()]
     return {"summary": f"Update the {pol.provider} {pol.policy_type.replace('_', ' ')} policy ({len(changes)} change(s))",
             "changes": changes, "warnings": [] if changes else ["Nothing differs from the policy in the app."]}
 
@@ -598,7 +616,7 @@ async def _policy_apply(db: AsyncSession, hh: uuid.UUID, p: UpdatePolicy) -> tup
 async def _policy_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
     pol = await _policy(db, hh, uuid.UUID(after["policy_id"]))
     now = _policy_snapshot(pol)
-    if any(now[f] != after[f] for f in POLICY_FIELDS):
+    if any(not _same(now[f], after.get(f)) for f in POLICY_FIELDS):
         raise ProposalError("This policy was edited after the proposal was applied; revert it by hand.")
     for f in POLICY_FIELDS:
         raw = (before or {}).get(f)

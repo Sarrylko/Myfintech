@@ -58,6 +58,23 @@ echo "Plan: rebuild_api=$rebuild_api migrate=$migrate restart_api=$restart_api r
      "compose_up=$compose_up rebuild_mcp=$rebuild_mcp rebuild_ai=$rebuild_ai reload_proxy=$reload_proxy"
 [ "$DRY_RUN" = 1 ] && exit 0
 
+# Test gate: push to a side branch (the live checkout doesn't change), run the test suite on
+# the server against that code, and only go live if it passes. SKIP_TESTS=1 bypasses this
+# for an emergency fix; say why in the commit.
+if [ "${SKIP_TESTS:-0}" != 1 ]; then
+  echo "Running tests on the server…"
+  git push -q -f server main:refs/heads/candidate
+  if ! ssh -n "$SERVER" "set -e; cd ~/$DIR; rm -rf /tmp/mft-candidate; git worktree prune;
+        git worktree add -f --detach /tmp/mft-candidate candidate >/dev/null 2>&1;
+        rc=0; bash /tmp/mft-candidate/scripts/test-remote.sh /tmp/mft-candidate || rc=\$?;
+        git worktree remove --force /tmp/mft-candidate; exit \$rc"; then
+    echo "Tests failed: nothing was deployed." >&2
+    exit 1
+  fi
+else
+  echo "SKIP_TESTS=1: deploying without running the tests." >&2
+fi
+
 git push server main
 
 ssh -n "$SERVER" "MIGRATE=$migrate REBUILD_API=$rebuild_api REBUILD_FRONTEND=$rebuild_frontend   REBUILD_MCP=$rebuild_mcp REBUILD_AI=$rebuild_ai COMPOSE_UP=$compose_up RESTART_API=$restart_api RELOAD_PROXY=$reload_proxy   bash ~/$DIR/scripts/deploy-remote.sh"

@@ -16,6 +16,7 @@ from app.core.deps import get_current_user, get_human_user
 from app.models.agent import DocumentIntake
 from app.models.user import User
 from app.services import document_intake, document_qa
+from app.services.agent_control import ensure_running
 
 router = APIRouter(prefix="/document-intake", tags=["document-intake"])
 
@@ -52,6 +53,7 @@ class RunBody(BaseModel):
 
 @router.post("/run", status_code=202)
 async def run_intake(body: RunBody, user: User = Depends(get_human_user), db: AsyncSession = Depends(get_db)):
+    await ensure_running(db, user.household_id)
     try:
         doc = await document_qa._load(db, user.household_id, body.kind, body.document_id)
     except LookupError as e:

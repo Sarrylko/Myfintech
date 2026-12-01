@@ -26,6 +26,7 @@ from app.services.proposals import ACTION_TYPES, parse_payload
 from app.services.tax_calc import compute
 from app.services.tax_projection import gather_inputs
 from app.worker import celery_app
+from app.services.agent_control import AgentsPaused, ensure_running, ensure_under_cap
 
 log = logging.getLogger(__name__)
 
@@ -151,6 +152,7 @@ def _estimate_items(tax_year: int, due: date, fig: dict, today: date) -> list[di
 
 async def watch(db: AsyncSession, hh: uuid.UUID, today: date | None = None) -> dict:
     """Snapshot this year's projection, file a report if there's news. Commits."""
+    await ensure_running(db, hh)
     today = today or date.today()
     year = today.year
     fig = await _projection(db, hh, year)
@@ -213,7 +215,11 @@ def watch_household(household_id: str) -> dict:
         finally:
             await engine.dispose()
 
-    result = asyncio.run(_go())
+    try:
+        result = asyncio.run(_go())
+    except AgentsPaused:
+        log.info("Tax watch for %s skipped: agents are paused", household_id)
+        return {"paused": True}
     log.info("Tax watch for %s: %s", household_id, result)
     return result
 

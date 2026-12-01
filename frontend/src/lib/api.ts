@@ -3637,6 +3637,21 @@ export async function listAgentKeys(): Promise<AgentKey[]> {
   return apiFetch<AgentKey[]>("/api/v1/agent/keys");
 }
 
+// ─── Kill switch ──────────────────────────────
+export interface AgentPause {
+  paused: boolean;
+  key_daily_cap?: number;
+  builtin_daily_cap?: number;
+}
+
+export async function getAgentPause(): Promise<AgentPause> {
+  return apiFetch<AgentPause>("/api/v1/agent/pause");
+}
+
+export async function setAgentPause(paused: boolean): Promise<AgentPause> {
+  return apiFetch<AgentPause>("/api/v1/agent/pause", { method: "PUT", body: JSON.stringify({ paused }) });
+}
+
 // ─── Hybrid AI status ─────────────────────────
 export interface AiStatus {
   local_model: string;
@@ -3725,7 +3740,7 @@ export async function runCategorizer(since?: string): Promise<{ queued: boolean;
 
 // ─── Document intake agent ────────────────────
 export type DocumentIntakeStatus =
-  | "queued" | "running" | "waiting_ai" | "proposed" | "no_changes" | "unsupported" | "failed";
+  | "queued" | "running" | "waiting_ai" | "proposed" | "no_changes" | "unsupported" | "failed" | "paused";
 
 export interface DocumentIntake {
   id: string;

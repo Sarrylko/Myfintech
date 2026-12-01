@@ -3,6 +3,7 @@ import time
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -15,6 +16,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app.core.config import settings
 from app.core.database import async_session
 from app.models.agent import AgentAction
+from app.services.agent_control import AgentsPaused, DailyCapReached
 from app.routers import agent, ai, categorizer, data_health, document_intake, property_watch, reconciliation, tax_watch, weekly_brief, analytics, auth, accounts, budget, business_documents, business_entities, capital_events, categories, email_watches, financial_documents, goals, health, insurance, investment_transactions, investments, networth, plaid, properties, property_cost_statuses, property_details, property_documents, receipts, recurring, rentals, reports, retirement, rules, salary, snaptrade, tax_planning, users, vehicles
 
 logging.basicConfig(
@@ -128,6 +130,18 @@ app.include_router(tax_planning.router, prefix="/api/v1")
 app.include_router(ai.router, prefix="/api/v1/ai")
 app.include_router(analytics.router, prefix="/api/v1")
 app.include_router(agent.router, prefix="/api/v1")
+
+
+# Paused agents and daily caps become clear errors from any agent's Run button
+@app.exception_handler(AgentsPaused)
+async def _agents_paused(request, exc):  # noqa: ANN001
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
+@app.exception_handler(DailyCapReached)
+async def _daily_cap(request, exc):  # noqa: ANN001
+    return JSONResponse(status_code=429, content={"detail": str(exc)})
+
 app.include_router(document_intake.router, prefix="/api/v1")
 app.include_router(reconciliation.router, prefix="/api/v1")
 app.include_router(categorizer.router, prefix="/api/v1")
