@@ -17,6 +17,7 @@ import {
   getAiStatus,
   runReconciliation,
   runCategorizer,
+  runTaxWatch,
   listAgentActions,
   listAgentKeys,
   listAgentProposals,
@@ -47,6 +48,7 @@ const ACTION_LABEL: Record<string, string> = {
   "insurance.policy.update": "Update insurance policy",
   "reconciliation.report": "Reconciliation",
   "merchant.categorize": "Categorize merchant",
+  "tax.watch": "Tax watch",
   "rule.create": "New rule",
 };
 
@@ -103,6 +105,49 @@ function ReconciliationDetails({ preview }: { preview: Record<string, unknown> }
   );
 }
 
+type TaxWatchItem = {
+  key: string; kind: "moved" | "estimate" | "driver"; label: string;
+  before: string | null; after: string | null; difference: string | null; note: string | null;
+};
+
+function TaxWatchDetails({ preview }: { preview: Record<string, unknown> }) {
+  const items = (preview.items as TaxWatchItem[] | undefined) ?? [];
+  const heads = items.filter((i) => i.kind !== "driver");
+  const drivers = items.filter((i) => i.kind === "driver");
+  return (
+    <div className="space-y-3">
+      {heads.map((i) => (
+        <div key={i.key} className="rounded-lg border border-border-subtle p-3">
+          <p className="text-sm font-medium text-content-primary">{i.label}</p>
+          {i.note && <p className="text-xs text-content-muted mt-1">{i.note}</p>}
+        </div>
+      ))}
+      {drivers.length > 0 && (
+        <table className="w-full text-xs">
+          <thead className="text-content-muted">
+            <tr>
+              <th className="text-left py-1 pr-3 font-medium">What changed</th>
+              <th className="text-right py-1 pr-3 font-medium">Before</th>
+              <th className="text-right py-1 pr-3 font-medium">Now</th>
+              <th className="text-right py-1 font-medium">Change</th>
+            </tr>
+          </thead>
+          <tbody>
+            {drivers.map((d) => (
+              <tr key={d.key} className="border-t border-border-subtle">
+                <td className="py-1 pr-3">{d.label}</td>
+                <td className="py-1 pr-3 text-right tabular-nums text-content-muted">{d.before}</td>
+                <td className="py-1 pr-3 text-right tabular-nums">{d.after}</td>
+                <td className="py-1 text-right tabular-nums font-medium">{d.difference}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
 function CrossCheckDetails({ preview }: { preview: Record<string, unknown> }) {
   const findings = (preview.findings as Finding[] | undefined) ?? [];
   const matched = (preview.matched as string[] | undefined) ?? [];
@@ -139,7 +184,7 @@ function CrossCheckDetails({ preview }: { preview: Record<string, unknown> }) {
 }
 
 // Items that change nothing: one "Mark reviewed" button, no undo
-const REVIEW_ONLY = ["document.crosscheck", "reconciliation.report"];
+const REVIEW_ONLY = ["document.crosscheck", "reconciliation.report", "tax.watch"];
 
 type Change = { field: string; from: string | null; to: string | null };
 type IntakeItem = { label: string; action_type: string; summary?: string; changes?: Change[] | null; warnings?: string[] };
@@ -228,6 +273,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
   const isIntake = p.action_type === "document.intake" || p.action_type === "merchant.categorize";
   const isCheck = p.action_type === "document.crosscheck";
   const isRecon = p.action_type === "reconciliation.report";
+  const isTax = p.action_type === "tax.watch";
 
   return (
     <div className="space-y-3">
@@ -268,6 +314,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
       {isIntake && <IntakeDetails preview={preview} />}
       {isCheck && <CrossCheckDetails preview={preview} />}
       {isRecon && <ReconciliationDetails preview={preview} />}
+      {isTax && <TaxWatchDetails preview={preview} />}
       <details className="text-xs">
         <summary className="cursor-pointer text-content-muted">Exact change (payload)</summary>
         <pre className="mt-2 p-3 bg-subtle rounded-lg overflow-x-auto">{JSON.stringify(p.payload, null, 2)}</pre>
@@ -362,6 +409,7 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
   const [reconBusy, setReconBusy] = useState(false);
   const [reconMsg, setReconMsg] = useState<string | null>(null);
   const [catBusy, setCatBusy] = useState(false);
+  const [taxBusy, setTaxBusy] = useState(false);
 
   const load = useCallback(() => {
     setError(null);
@@ -395,6 +443,25 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
     }
   }
 
+  async function taxWatch() {
+    setTaxBusy(true);
+    setReconMsg(null);
+    try {
+      const r = await runTaxWatch();
+      const fmt = (v: number) => Math.abs(v).toLocaleString(undefined, { maximumFractionDigits: 0 });
+      const where = r.balance.total < 0 ? `refund of about $${fmt(r.balance.total)}` : `about $${fmt(r.balance.total)} owed`;
+      setReconMsg(
+        `${r.year} projection: ${where}; safe harbor ${r.safe_harbor.met ? "met" : "not met"}. ` +
+          (r.new_items ? "A tax watch report is waiting below." : "Nothing new to report."),
+      );
+      load();
+    } catch (e) {
+      setReconMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTaxBusy(false);
+    }
+  }
+
   async function categorize() {
     setCatBusy(true);
     setReconMsg(null);
@@ -416,10 +483,13 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
     <div>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <p className="text-xs text-content-muted">
-          Reconciliation runs on the 20th and after each owner statement; the categorizer runs daily.
+          Agents run on their own: categorizer daily, tax watcher on the 5th, reconciliation on the 20th.
           {reconMsg && <span className="block text-content-secondary">{reconMsg}</span>}
         </p>
-        <span className="flex gap-2">
+        <span className="flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" loading={taxBusy} onClick={taxWatch}>
+            Run tax watcher
+          </Button>
           <Button size="sm" variant="secondary" loading={catBusy} onClick={categorize}>
             Run categorizer
           </Button>

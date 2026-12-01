@@ -32,6 +32,15 @@ celery_app.conf.beat_schedule = {
         "task": "app.services.categorizer.categorize_all",
         "schedule": crontab(hour=13, minute=30),
     },
+    # Tax watcher: monthly snapshot, and two weeks before each estimated-tax due date
+    "tax-watch-monthly": {
+        "task": "app.services.tax_watcher.watch_all",
+        "schedule": crontab(day_of_month=5, hour=14, minute=0),
+    },
+    "tax-watch-estimates": {
+        "task": "app.services.tax_watcher.watch_all",
+        "schedule": crontab(day_of_month=1, month_of_year="1,4,6,9", hour=14, minute=0),
+    },
     "reconcile-monthly": {
         "task": "app.services.reconciliation.reconcile_all",
         "schedule": crontab(day_of_month=20, hour=14, minute=0),
@@ -104,4 +113,5 @@ celery_app.conf.include = [
     "app.services.document_intake",
     "app.services.reconciliation",
     "app.services.categorizer",
+    "app.services.tax_watcher",
 ]

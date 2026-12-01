@@ -3664,6 +3664,21 @@ export async function runReconciliation(): Promise<ReconciliationResult> {
   return apiFetch<ReconciliationResult>("/api/v1/reconciliation/run", { method: "POST" });
 }
 
+// ─── Tax watcher ──────────────────────────────
+export interface TaxWatchResult {
+  year: number;
+  balance: { federal: number; state: number; total: number };
+  safe_harbor: { required: number; paid: number; shortfall: number; met: boolean };
+  reference: string | null;
+  moved: boolean;
+  new_items: number;
+  report_id: string | null;
+}
+
+export async function runTaxWatch(): Promise<TaxWatchResult> {
+  return apiFetch<TaxWatchResult>("/api/v1/tax-watch/run", { method: "POST" });
+}
+
 // ─── Categorizer agent ────────────────────────
 export async function runCategorizer(since?: string): Promise<{ queued: boolean; since: string }> {
   return apiFetch<{ queued: boolean; since: string }>("/api/v1/categorizer/run", {

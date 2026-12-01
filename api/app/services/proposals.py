@@ -719,6 +719,26 @@ class ReconciliationReport(BaseModel):
     matched: list[str] = Field(default_factory=list)
 
 
+class TaxWatchItem(BaseModel):
+    key: str = Field(min_length=1, max_length=200)
+    kind: Literal["moved", "estimate", "driver"]
+    label: str = Field(min_length=1, max_length=300)
+    before: str | None = None
+    after: str | None = None
+    difference: str | None = None
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class TaxWatchReport(BaseModel):
+    year: int
+    items: list[TaxWatchItem] = Field(min_length=1, max_length=50)
+
+
+async def _taxwatch_preview(db: AsyncSession, hh: uuid.UUID, p: TaxWatchReport) -> dict:
+    return {"summary": f"{p.year} tax: {sum(1 for i in p.items if i.kind != 'driver')} item(s) to look at",
+            "items": [i.model_dump() for i in p.items], "warnings": []}
+
+
 async def _recon_preview(db: AsyncSession, hh: uuid.UUID, p: ReconciliationReport) -> dict:
     return {"summary": f"{len(p.findings)} item(s) to look at, {p.period.get('start')} to {p.period.get('end')}",
             "findings": [f.model_dump() for f in p.findings], "matched": p.matched, "warnings": []}
@@ -843,6 +863,9 @@ ACTION_TYPES: dict[str, ActionType] = {
     "document.crosscheck": ActionType(
         DocumentCrossCheck, "Differences between a tax form and the app, for a person to review (changes nothing)",
         _crosscheck_preview, _crosscheck_apply, _crosscheck_revert),
+    "tax.watch": ActionType(
+        TaxWatchReport, "The tax projection moved, or an estimated payment is due (changes nothing)",
+        _taxwatch_preview, _crosscheck_apply, _crosscheck_revert),
     "rule.create": ActionType(
         CreateRule, "Add a categorization rule for future transactions",
         _rule_preview, _rule_apply, _rule_revert),
