@@ -457,7 +457,16 @@ async def _run_sync_for_item(item_id: uuid.UUID) -> dict:
             if not item:
                 logger.warning("PlaidItem %s not found or inactive", item_id)
                 return {}
+            # A little before now: transactions this sync adds are created after this (see categorizer)
+            started = datetime.now(timezone.utc) - timedelta(minutes=2)
             stats = await sync_plaid_item(item, db)
+            if stats.get("transactions_added"):
+                from app.services import events
+                await events.emit(db, item.household_id, "sync.completed",
+                                  {"accounts": [item.institution_name or "Bank"],
+                                   "transactions_added": stats["transactions_added"],
+                                   "added_since": started.isoformat()},
+                                  source="Bank sync", dedupe_key="bank", delay=300)
             await db.commit()
             logger.info("Plaid sync complete for item %s: %s", item_id, stats)
             return stats

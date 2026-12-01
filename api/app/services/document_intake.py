@@ -586,13 +586,22 @@ SALARY_TYPES = ("paystub", "w2")
 UPDATE_TYPES = ("salary.withholding.upsert", "lease.update", "insurance.policy.update")
 
 
-async def queue(db: AsyncSession, household_id: uuid.UUID, kind: str, doc_id: uuid.UUID) -> DocumentIntake:
-    """Create an intake row and hand it to the worker. The caller has checked the document is supported."""
+async def queue(db: AsyncSession, household_id: uuid.UUID, kind: str, doc_id: uuid.UUID,
+                filename: str | None = None, source: str = "Upload") -> DocumentIntake:
+    """Create an intake row and raise `document.uploaded`; the event bus starts the intake.
+    The caller has checked the document is supported."""
+    from app.services import events
+
     row = DocumentIntake(household_id=household_id, doc_kind=kind, doc_id=doc_id, status="queued")
     db.add(row)
+    await db.flush()
+    ev = await events.emit(db, household_id, "document.uploaded",
+                           {"intake_id": str(row.id), "doc_kind": kind, "doc_id": str(doc_id), "filename": filename},
+                           source=source)
     await db.commit()
     await db.refresh(row)
-    run_intake_task.delay(str(row.id))
+    if ev is None:   # the event couldn't be recorded; start the intake directly
+        run_intake_task.delay(str(row.id))
     return row
 
 
@@ -629,17 +638,15 @@ async def _supersede_salary(db: AsyncSession, hh: uuid.UUID, built: dict) -> str
     return None
 
 
-def _after_statement(dtype: str, hh: uuid.UUID) -> None:
-    """A newly read owner statement can change the reconciliation; rerun it."""
+async def _after_statement(db: AsyncSession, dtype: str, hh: uuid.UUID, filename: str | None) -> None:
+    """A newly read owner statement can change the reconciliation and the property checks: raise
+    `statement.received` (statements uploaded together are handled once, two minutes later)."""
     if dtype != "owner_statement":
         return
-    try:
-        from app.services.property_watchdog import watch_household
-        from app.services.reconciliation import reconcile_household
-        reconcile_household.delay(str(hh))
-        watch_household.delay(str(hh))
-    except Exception as e:  # noqa: BLE001 — reconciliation also runs monthly
-        log.warning("Couldn't queue reconciliation after a statement: %s", e)
+    from app.services import events
+    await events.emit(db, hh, "statement.received", {"documents": [filename] if filename else []},
+                      source=SOURCE, dedupe_key="statements", delay=120)
+    await db.commit()
 
 
 async def _reset(db: AsyncSession, row: DocumentIntake) -> None:
@@ -681,7 +688,7 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
         else:
             if not built["items"]:
                 await _set(db, row, status="no_changes", summary=built["summary"])
-                _after_statement(dtype, hh)
+                await _after_statement(db, dtype, hh, doc.row.filename)
                 return row
             if dtype in SALARY_TYPES:
                 ahead = await _supersede_salary(db, hh, built)
@@ -716,7 +723,7 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
         db.add(proposal)
         await db.flush()
         await _set(db, row, status="proposed", proposal_id=proposal.id, summary=built["summary"])
-        _after_statement(dtype, hh)
+        await _after_statement(db, dtype, hh, doc.row.filename)
         return row
     except local_llm.LocalLLMUnavailable:
         await _reset(db, row)

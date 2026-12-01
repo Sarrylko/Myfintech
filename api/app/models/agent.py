@@ -116,3 +116,30 @@ class DocumentIntake(Base):
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class AgentEvent(Base):
+    """Something that happened in the app that agents react to (Phase 4 event bus).
+
+    `emit` saves the event with the caller's transaction; after the commit the worker hands it to the
+    agents registered for its type (`app.services.events.HANDLERS`). Events with a `dedupe_key` are
+    merged while one is still pending, so a burst (eight accounts syncing) starts each agent once.
+    """
+    __tablename__ = "agent_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    household_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("households.id", ondelete="CASCADE"), index=True
+    )
+    type: Mapped[str] = mapped_column(String(50))          # sync.completed | statement.received | …
+    source: Mapped[str | None] = mapped_column(String(60))  # who raised it, e.g. "Bank sync", "You"
+    payload: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    dedupe_key: Mapped[str | None] = mapped_column(String(200))
+    merged: Mapped[int] = mapped_column(Integer, server_default="0")   # later events folded into this one
+    status: Mapped[str] = mapped_column(String(20), server_default="pending", index=True)
+    # pending | done | skipped | failed
+    result: Mapped[list | None] = mapped_column(JSONB)      # what each agent was asked to do
+    error: Mapped[str | None] = mapped_column(Text)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"), index=True)
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

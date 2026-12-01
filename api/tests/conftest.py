@@ -100,3 +100,13 @@ class Make:
 @pytest.fixture
 def make(db):
     return Make(db)
+
+
+@pytest.fixture(autouse=True)
+def sent_events(monkeypatch):
+    """Never hand events to the real worker from a test; record them instead."""
+    from app.services import events
+
+    sent = []
+    monkeypatch.setattr(events, "_send", lambda event_id, countdown=0: sent.append((event_id, countdown)))
+    return sent

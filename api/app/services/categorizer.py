@@ -142,7 +142,8 @@ def _fix_label(raw: str | None, labels: list[str]) -> str | None:
     return tail[0] if len(tail) == 1 else None
 
 
-async def _candidates(db: AsyncSession, hh: uuid.UUID, since: date) -> list[tuple[Transaction, Account | None]]:
+async def _candidates(db: AsyncSession, hh: uuid.UUID, since: date,
+                      added_since: datetime | None = None) -> list[tuple[Transaction, Account | None]]:
     seen = set()
     for payload in (await db.execute(select(AgentProposal.payload).where(
             AgentProposal.household_id == hh, AgentProposal.source == SOURCE,
@@ -156,7 +157,8 @@ async def _candidates(db: AsyncSession, hh: uuid.UUID, since: date) -> list[tupl
                Transaction.has_splits == False, Transaction.custom_category_id.is_(None),  # noqa: E712
                Transaction.date >= datetime.combine(since, datetime.min.time(), timezone.utc),
                or_(Transaction.plaid_category.is_(None),
-                   func.lower(func.trim(Transaction.plaid_category)).in_(list(UNCATEGORIZED))))
+                   func.lower(func.trim(Transaction.plaid_category)).in_(list(UNCATEGORIZED))),
+               *([Transaction.created_at >= added_since] if added_since else []))
         .order_by(Transaction.date))).all()
     return [(t, a) for t, a in rows if str(t.id) not in seen]
 
@@ -180,15 +182,16 @@ async def _ask(merchant: str, group: list[tuple[Transaction, Account | None]], l
         return {}
 
 
-async def categorize(db: AsyncSession, hh: uuid.UUID, since: date) -> dict:
-    """Propose categories for uncategorized transactions since `since`. Commits each proposal.
+async def categorize(db: AsyncSession, hh: uuid.UUID, since: date, added_since: datetime | None = None) -> dict:
+    """Propose categories for uncategorized transactions since `since` (and, after a sync, only the
+    ones it added: created at or after `added_since`). Commits each proposal.
     Raises local_llm.LocalLLMUnavailable if the local model isn't answering."""
     await ensure_running(db, hh)
     custom = (await db.execute(select(Category).where(Category.household_id == hh))).scalars().all()
     names = {c.id: c.name for c in custom}
     labels = all_labels([label_for(c.name, names.get(c.parent_id)) for c in custom])
     groups: dict[str, list] = defaultdict(list)
-    for t, a in await _candidates(db, hh, since):
+    for t, a in await _candidates(db, hh, since, added_since):
         groups[merchant_key(t)].append((t, a))
     ordered = sorted(groups.items(), key=lambda kv: (-len(kv[1]), -float(sum(abs(t.amount) for t, _ in kv[1]))))
     index = await _examples_index(db, hh)
@@ -261,17 +264,19 @@ async def categorize(db: AsyncSession, hh: uuid.UUID, since: date) -> dict:
 
 
 @celery_app.task(bind=True, name="app.services.categorizer.run_categorizer", max_retries=48, default_retry_delay=900)
-def run_categorizer(self, household_id: str, since: str | None = None) -> dict:
-    """Worker entry point; retries every 15 minutes for up to 12 hours while the local model is off."""
+def run_categorizer(self, household_id: str, since: str | None = None, added_since: str | None = None) -> dict:
+    """Worker entry point; retries every 15 minutes for up to 12 hours while the local model is off.
+    After a sync (`added_since` set) it looks back a year, but only at what that sync added."""
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    start = date.fromisoformat(since) if since else date.today() - timedelta(days=45)
+    added = datetime.fromisoformat(added_since) if added_since else None
+    start = date.fromisoformat(since) if since else date.today() - timedelta(days=365 if added else 45)
 
     async def _go():
         engine = create_async_engine(settings.database_url, pool_pre_ping=True)
         try:
             async with async_sessionmaker(engine, expire_on_commit=False)() as db:
-                return await categorize(db, uuid.UUID(household_id), start)
+                return await categorize(db, uuid.UUID(household_id), start, added)
         finally:
             await engine.dispose()
 
@@ -297,3 +302,65 @@ def categorize_all() -> None:
     engine.dispose()
     for hh in ids:
         run_categorizer.delay(str(hh))
+
+
+# ─── Follow-up to an approved rule (event bus) ───────────────────────────────
+
+async def backfill(db: AsyncSession, hh: uuid.UUID, rule_ids: list[uuid.UUID]) -> dict:
+    """A rule only categorizes transactions that arrive after it. When a person approves one, propose
+    applying it to older uncategorized transactions it matches (one proposal per rule)."""
+    from app.routers.rules import _match_rule
+
+    await ensure_running(db, hh)
+    rules = (await db.execute(select(CategorizationRule).where(
+        CategorizationRule.household_id == hh, CategorizationRule.id.in_(rule_ids),
+        CategorizationRule.is_active == True))).scalars().all()  # noqa: E712
+    candidates = await _candidates(db, hh, date(1900, 1, 1))
+    stats = {"rules": len(rules), "proposed": 0, "transactions": 0}
+    taken: set[uuid.UUID] = set()
+    for rule in rules:
+        if getattr(rule, "action", "categorize") != "categorize" or not rule.category_string:
+            continue
+        txns = [t for t, a in candidates if t.id not in taken and _match_rule(rule, t, a.type if a else "")]
+        if not txns:
+            continue
+        await ensure_under_cap(db, hh, source=SOURCE)
+        try:
+            payload = parse_payload("transaction.categorize", {"transaction_ids": [str(t.id) for t in txns],
+                                                               "category_label": rule.category_string})
+            preview = await ACTION_TYPES["transaction.categorize"].preview(db, hh, payload)
+        except ProposalError as e:
+            log.warning("Rule backfill skipped %s: %s", rule.name, e)
+            continue
+        taken.update(t.id for t in txns)
+        total = sum(abs(t.amount) for t in txns)
+        db.add(AgentProposal(household_id=hh, source=SOURCE, action_type="transaction.categorize",
+                             title=f"Rule '{rule.name}': {len(txns)} older transaction(s), {total:,.2f}"[:200],
+                             rationale="You approved this rule. Rules only categorize new transactions, so these "
+                                       "older uncategorized ones that match it are still uncategorized.",
+                             payload=payload.model_dump(mode="json"), preview=preview))
+        await db.commit()
+        stats["proposed"] += 1
+        stats["transactions"] += len(txns)
+    return stats
+
+
+@celery_app.task(name="app.services.categorizer.backfill_rules")
+def backfill_rules(household_id: str, rule_ids: list[str]) -> dict:
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    async def _go():
+        engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                return await backfill(db, uuid.UUID(household_id), [uuid.UUID(r) for r in rule_ids])
+        finally:
+            await engine.dispose()
+
+    try:
+        result = asyncio.run(_go())
+    except (AgentsPaused, DailyCapReached) as e:
+        log.info("Rule backfill for %s skipped: %s", household_id, e)
+        return {"skipped": str(e)}
+    log.info("Rule backfill for %s: %s", household_id, result)
+    return result

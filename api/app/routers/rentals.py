@@ -396,7 +396,7 @@ async def upload_lease_document(
     await db.refresh(doc)
     if intake_type("lease", doc.category, doc):
         try:
-            await queue_intake(db, user.household_id, "lease", doc.id)
+            await queue_intake(db, user.household_id, "lease", doc.id, getattr(doc, "filename", None))
         except Exception as exc:  # the upload still succeeds; intake can be run from the button
             logging.getLogger(__name__).warning("Couldn't start document intake for %s: %s", doc.id, exc)
     return doc

@@ -26,8 +26,8 @@ celery_app.conf.update(
 # ─── Scheduled tasks (UTC) ────────────────────
 celery_app.conf.beat_schedule = {
     # Reconciliation agent: statements vs bank, rent vs leases, manager fees (after payouts land)
-    # Categorizer agent: new uncategorized transactions, after the morning bank sync. 13:30 UTC is
-    # morning in Chicago, when the GPU PC is likely on (it retries for 12 hours otherwise).
+    # Categorizer agent: each sync that adds transactions starts it (event bus); this daily run is the
+    # catch-up for anything missed. 13:30 UTC is morning in Chicago, when the GPU PC is likely on.
     "categorize-daily": {
         "task": "app.services.categorizer.categorize_all",
         "schedule": crontab(hour=13, minute=30),
@@ -73,6 +73,11 @@ celery_app.conf.beat_schedule = {
     "net-worth-snapshot-daily": {
         "task": "app.services.networth.take_snapshot_all",
         "schedule": crontab(hour=12, minute=45),
+    },
+    # Event bus: re-send events that were missed (worker or Redis down at the time)
+    "agent-events-sweep": {
+        "task": "app.services.events.sweep_events",
+        "schedule": crontab(minute="*/10"),
     },
     "refresh-property-valuations-weekly": {
         "task": "app.services.property.refresh_valuations",
@@ -134,4 +139,5 @@ celery_app.conf.include = [
     "app.services.property_watchdog",
     "app.services.data_health",
     "app.services.weekly_brief",
+    "app.services.events",
 ]

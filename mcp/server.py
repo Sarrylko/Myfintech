@@ -384,6 +384,17 @@ async def get_data_health(ctx: Context) -> Any:
 
 
 @mcp.tool(annotations=READ)
+async def list_events(ctx: Context, status: str | None = None, limit: int = 50) -> Any:
+    """Recent events (accounts synced, documents uploaded, owner statements read, rule or lease
+    changes approved) and which built-in agents each one started. status: pending, done, skipped
+    or failed."""
+    params: dict[str, Any] = {"limit": max(1, min(limit, 200))}
+    if status:
+        params["status"] = status
+    return _fit(await _api(ctx, "GET", "/agent/events", params=params))
+
+
+@mcp.tool(annotations=READ)
 async def get_ai_status(ctx: Context) -> Any:
     """Whether the local model (GPU PC) and the document search index are online."""
     return await _api(ctx, "GET", "/ai/status")

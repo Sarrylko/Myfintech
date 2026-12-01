@@ -23,6 +23,9 @@ import {
   runPropertyWatch,
   runWeeklyBrief,
   listAgentActions,
+  listAgentEvents,
+  AgentEvent,
+  AgentEventStatus,
   listAgentKeys,
   listAgentProposals,
   rejectAgentProposal,
@@ -30,7 +33,7 @@ import {
   revokeAgentKey,
 } from "@/lib/api";
 
-type Tab = "approvals" | "health" | "keys" | "activity";
+type Tab = "approvals" | "health" | "events" | "keys" | "activity";
 
 const STATUS_VARIANT: Record<AgentProposalStatus, "warning" | "success" | "neutral" | "error" | "info"> = {
   pending: "warning",
@@ -983,6 +986,108 @@ function ActivityTab() {
   );
 }
 
+// ─── Events ──────────────────────────────────────────────────────────────────
+
+function eventDetail(e: AgentEvent): string {
+  const p = e.payload as Record<string, unknown>;
+  const list = (v: unknown) => (Array.isArray(v) ? (v as string[]).filter(Boolean) : []);
+  switch (e.type) {
+    case "sync.completed": {
+      const accts = list(p.accounts);
+      return `${p.transactions_added ?? 0} new transaction(s)${accts.length ? ` from ${accts.join(", ")}` : ""}`;
+    }
+    case "statement.received": {
+      const docs = list(p.documents);
+      return docs.length ? docs.join(", ") : "";
+    }
+    case "document.uploaded":
+      return (p.filename as string) || `${p.doc_kind ?? ""} document`;
+    case "proposal.approved":
+      return (p.title as string) || "";
+    default:
+      return "";
+  }
+}
+
+const EVENT_BADGE: Record<AgentEventStatus, "success" | "warning" | "error" | "info"> = {
+  done: "success",
+  pending: "info",
+  skipped: "warning",
+  failed: "error",
+};
+
+function EventsTab() {
+  const [rows, setRows] = useState<AgentEvent[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = () => listAgentEvents(150).then(setRows).catch((e) => setError(e.message));
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  return (
+    <Card padding="none">
+      <p className="px-4 pt-4 pb-2 text-xs text-content-muted">
+        What happened in the app and which agents it started. Bursts (several accounts syncing at once) are
+        merged into one event so each agent runs once.
+      </p>
+      {error && <p className="p-4 text-sm text-red-600">{error}</p>}
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-xs text-content-muted">
+            <tr className="border-b border-border-subtle">
+              <th className="text-left font-medium px-4 py-2">When</th>
+              <th className="text-left font-medium px-4 py-2">Event</th>
+              <th className="text-left font-medium px-4 py-2">Agents started</th>
+              <th className="text-right font-medium px-4 py-2">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows?.length === 0 && (
+              <tr>
+                <td colSpan={4} className="px-4 py-4 text-content-muted">
+                  No events yet. They appear when accounts sync, documents are uploaded, statements are read, or you
+                  approve a rule or lease change.
+                </td>
+              </tr>
+            )}
+            {rows?.map((e) => (
+              <tr key={e.id} className="border-b border-border-subtle last:border-0 align-top">
+                <td className="px-4 py-2 text-xs text-content-muted whitespace-nowrap">{when(e.created_at)}</td>
+                <td className="px-4 py-2 text-xs">
+                  <div className="font-medium text-content-primary">{e.label}</div>
+                  <div className="text-content-muted">
+                    {eventDetail(e)}
+                    {e.source ? ` · ${e.source}` : ""}
+                    {e.merged > 0 ? ` · ${e.merged + 1} merged` : ""}
+                  </div>
+                </td>
+                <td className="px-4 py-2 text-xs">
+                  {e.result && e.result.length > 0 ? (
+                    <ul className="space-y-0.5">
+                      {e.result.map((r, i) => (
+                        <li key={i} className={r.ok ? "" : "text-red-600"}>
+                          <span className="font-medium">{r.agent}</span>: {r.note}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <span className="text-content-muted">{e.error ?? (e.status === "pending" ? "Waiting…" : "—")}</span>
+                  )}
+                </td>
+                <td className="px-4 py-2 text-xs text-right whitespace-nowrap">
+                  <Badge variant={EVENT_BADGE[e.status]}>{e.status}</Badge>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
 // ─── Page ────────────────────────────────────────────────────────────────────
 
 export default function AgentsPage() {
@@ -991,6 +1096,7 @@ export default function AgentsPage() {
   const tabs: { id: Tab; label: string }[] = [
     { id: "approvals", label: pending ? `Approvals (${pending})` : "Approvals" },
     { id: "health", label: "Data health" },
+    { id: "events", label: "Events" },
     { id: "keys", label: "Agent keys" },
     { id: "activity", label: "Activity" },
   ];
@@ -1019,6 +1125,7 @@ export default function AgentsPage() {
       </div>
       {tab === "approvals" && <ApprovalsTab onCount={setPending} />}
       {tab === "health" && <DataHealth />}
+      {tab === "events" && <EventsTab />}
       {tab === "keys" && <KeysTab />}
       {tab === "activity" && <ActivityTab />}
     </div>

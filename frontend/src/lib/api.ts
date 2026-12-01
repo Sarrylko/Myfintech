@@ -3781,3 +3781,23 @@ export async function revokeAgentKey(id: string): Promise<void> {
 export async function listAgentActions(limit = 200): Promise<AgentAction[]> {
   return apiFetch<AgentAction[]>(`/api/v1/agent/actions?limit=${limit}`);
 }
+
+export type AgentEventStatus = "pending" | "done" | "skipped" | "failed";
+
+export interface AgentEvent {
+  id: string;
+  type: string;
+  label: string;
+  source: string | null;
+  payload: Record<string, unknown>;
+  merged: number;
+  status: AgentEventStatus;
+  result: { agent: string; ok: boolean; note: string }[] | null;
+  error: string | null;
+  created_at: string | null;
+  handled_at: string | null;
+}
+
+export async function listAgentEvents(limit = 100): Promise<AgentEvent[]> {
+  return apiFetch<AgentEvent[]>(`/api/v1/agent/events?limit=${limit}`);
+}

@@ -69,4 +69,5 @@ async def run_intake(body: RunBody, user: User = Depends(get_human_user), db: As
         DocumentIntake.status.in_(("queued", "running"))))).scalars().first()
     if running:
         return _out(running)
-    return _out(await document_intake.queue(db, user.household_id, body.kind, body.document_id))
+    return _out(await document_intake.queue(db, user.household_id, body.kind, body.document_id,
+                                            getattr(doc.row, "filename", None), source="You (Run intake)"))

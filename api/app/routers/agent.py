@@ -11,6 +11,7 @@
   POST   /agent/keys                      person only: returns the key once
   DELETE /agent/keys/{id}                 person only: revoke
   GET    /agent/actions                   person only: audit log
+  GET    /agent/events                    what happened and which agents it started (event bus)
 """
 
 import uuid
@@ -28,6 +29,7 @@ from app.models.agent import AgentAction, AgentKey, AgentProposal
 from app.models.user import User
 from app.models.user import Household
 from app.services.agent_control import BUILTIN_DAILY_CAP, KEY_DAILY_CAP, DailyCapReached, ensure_under_cap
+from app.services import events
 from app.services.proposals import ACTION_TYPES, ProposalError, parse_payload
 
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -175,6 +177,9 @@ async def approve_proposal(proposal_id: uuid.UUID, user: User = Depends(get_huma
         raise HTTPException(422, f"Couldn't apply: {e}")
     p.status, p.before, p.after, p.decided_at, p.decided_by = "applied", before, after, now, user.id
     _log(db, user, "approve", p)
+    follow = events.approved_payload(p)
+    if events.approval_matters(follow):
+        await events.emit(db, user.household_id, "proposal.approved", follow, source="You")
     await db.commit()
     return _proposal_out(p, await _key_names(db, user.household_id))
 
@@ -313,3 +318,21 @@ async def list_actions(
          "created_at": _ts(a.created_at)}
         for a in rows
     ]
+
+
+# ─── Events (Phase 4 event bus) ──────────────────────────────────────────────
+
+@router.get("/events")
+async def list_events(
+    status: str | None = Query(default=None, pattern="^(pending|done|skipped|failed)$"),
+    limit: int = Query(default=100, ge=1, le=500),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.models.agent import AgentEvent
+
+    q = select(AgentEvent).where(AgentEvent.household_id == user.household_id)
+    if status:
+        q = q.where(AgentEvent.status == status)
+    rows = (await db.execute(q.order_by(AgentEvent.created_at.desc()).limit(limit))).scalars().all()
+    return [events.event_out(e) for e in rows]

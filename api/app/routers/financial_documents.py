@@ -169,7 +169,7 @@ async def upload_financial_document(
     asyncio.create_task(_trigger_doc_ingest())
     if intake_type("financial", doc.category, doc):
         try:
-            await queue_intake(db, user.household_id, "financial", doc.id)
+            await queue_intake(db, user.household_id, "financial", doc.id, getattr(doc, "filename", None))
         except Exception as exc:  # the upload still succeeds; intake can be run from the button
             log.warning("Couldn't start document intake for %s: %s", doc.id, exc)
     return doc
