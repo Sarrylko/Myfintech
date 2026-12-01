@@ -277,7 +277,10 @@ async def _1099(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: 
     if not year:
         raise IntakeError("Couldn't read the tax year")
     payer = (data.get("payer_name") or "").strip() or "the payer"
-    sec = {k: (data.get(k) or None) for k in ("int", "div", "b", "r")}
+    def has_numbers(section) -> bool:
+        return isinstance(section, dict) and any(_num(v) for v in section.values() if not isinstance(v, bool))
+
+    sec = {k: (data.get(k) if has_numbers(data.get(k)) else None) for k in ("int", "div", "b", "r")}
     if not any(sec.values()):
         raise IntakeError("Couldn't find 1099-INT, -DIV, -B or -R figures on this form")
     accounts = await _payer_accounts(db, hh, payer, data.get("account_last4"))
@@ -286,10 +289,16 @@ async def _1099(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: 
     forms = [f"1099-{k.upper()}" for k, v in sec.items() if v]
 
     if not accounts and (sec["int"] or sec["div"] or sec["b"]):
-        findings.append({"label": f"No account in the app matches {payer}", "document_value": None,
-                         "app_value": None, "difference": None,
-                         "note": "So none of this form's income is in the tax projection. Link or add the account, "
-                                 "or check that its institution name matches the form."})
+        reported = [(label, _num((sec[k] or {}).get(f))) for k, f, label in (
+            ("int", "interest", "interest"), ("div", "ordinary_dividends", "dividends"),
+            ("b", "net_gain", "net gain/loss"))]
+        reported = [(label, v) for label, v in reported if v]
+        total = sum((v for _, v in reported), ZERO)
+        findings.append({"label": f"No account in the app matches {payer}", "document_value": _m(total),
+                         "app_value": "0.00", "difference": _m(total),
+                         "note": "The form reports " + ", ".join(f"{label} {_m(v)}" for label, v in reported) +
+                                 ", none of which is in the tax projection. Link or add the account, or check that "
+                                 "its institution name matches the form."})
     elif accounts:
         app = await _app_income(db, hh, accounts, year)
         names = ", ".join(a.name for a in accounts[:3])
@@ -325,12 +334,12 @@ async def _1099(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: 
     # Items the tax projection doesn't model at all
     for key, label in (("int", "1099-INT"), ("div", "1099-DIV"), ("b", "1099-B")):
         withheld = _num((sec[key] or {}).get("federal_withheld")) if sec[key] else None
-        if withheld and withheld > 0:
+        if withheld and withheld >= 1:
             findings.append({"label": f"Federal tax withheld ({label})", "document_value": _m(withheld),
                              "app_value": "0.00", "difference": _m(withheld),
                              "note": "The projection counts withholding from W-2s only; this lowers the tax still owed."})
     foreign = _num((sec["div"] or {}).get("foreign_tax_paid")) if sec["div"] else None
-    if foreign and foreign > 0:
+    if foreign and foreign >= 1:
         findings.append({"label": "Foreign tax paid", "document_value": _m(foreign), "app_value": "0.00",
                          "difference": _m(foreign), "note": "A credit the tax projection doesn't include."})
     if sec["r"]:
@@ -348,7 +357,7 @@ async def _1099(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: 
                                      "amount to Other ordinary income on Taxes → Inputs." +
                                      (" Taxable amount wasn't shown; the gross is used." if taxable is None else "")})
         withheld = _num(r.get("federal_withheld"))
-        if withheld and withheld > 0:
+        if withheld and withheld >= 1:
             findings.append({"label": "Federal tax withheld (1099-R)", "document_value": _m(withheld),
                              "app_value": "0.00", "difference": _m(withheld),
                              "note": "Not in the projection, which counts W-2 withholding only; add it to estimated "
