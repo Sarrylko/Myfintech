@@ -41,6 +41,11 @@ celery_app.conf.beat_schedule = {
         "task": "app.services.tax_watcher.watch_all",
         "schedule": crontab(day_of_month=1, month_of_year="1,4,6,9", hour=14, minute=0),
     },
+    # Property watchdog: weekly for renewals and vacancies (spending is also checked after statements)
+    "property-watch-weekly": {
+        "task": "app.services.property_watchdog.watch_all",
+        "schedule": crontab(day_of_week=1, hour=14, minute=0),
+    },
     "reconcile-monthly": {
         "task": "app.services.reconciliation.reconcile_all",
         "schedule": crontab(day_of_month=20, hour=14, minute=0),
@@ -114,4 +119,5 @@ celery_app.conf.include = [
     "app.services.reconciliation",
     "app.services.categorizer",
     "app.services.tax_watcher",
+    "app.services.property_watchdog",
 ]

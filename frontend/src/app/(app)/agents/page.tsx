@@ -18,6 +18,7 @@ import {
   runReconciliation,
   runCategorizer,
   runTaxWatch,
+  runPropertyWatch,
   listAgentActions,
   listAgentKeys,
   listAgentProposals,
@@ -49,6 +50,7 @@ const ACTION_LABEL: Record<string, string> = {
   "reconciliation.report": "Reconciliation",
   "merchant.categorize": "Categorize merchant",
   "tax.watch": "Tax watch",
+  "property.watch": "Property watch",
   "rule.create": "New rule",
 };
 
@@ -109,6 +111,81 @@ type TaxWatchItem = {
   key: string; kind: "moved" | "estimate" | "driver"; label: string;
   before: string | null; after: string | null; difference: string | null; note: string | null;
 };
+
+type PropWatchItem = {
+  key: string; kind: "spend" | "renewal" | "vacancy"; property: string; label: string;
+  amount: string | null; when: string | null; note: string | null;
+};
+type EmailDraft = { property: string; topic: string; subject: string; body: string };
+const PROP_KIND: Record<PropWatchItem["kind"], string> = {
+  spend: "Spending over the limit",
+  renewal: "Leases ending",
+  vacancy: "Vacant units",
+};
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      size="sm"
+      variant="secondary"
+      onClick={() => {
+        navigator.clipboard.writeText(text).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        });
+      }}
+    >
+      {copied ? "Copied" : "Copy"}
+    </Button>
+  );
+}
+
+function PropertyWatchDetails({ preview }: { preview: Record<string, unknown> }) {
+  const items = (preview.items as PropWatchItem[] | undefined) ?? [];
+  const emails = (preview.emails as EmailDraft[] | undefined) ?? [];
+  const kinds = (["spend", "renewal", "vacancy"] as const).filter((k) => items.some((i) => i.kind === k));
+  return (
+    <div className="space-y-4">
+      {kinds.map((k) => (
+        <div key={k}>
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-content-muted mb-1">{PROP_KIND[k]}</h4>
+          <table className="w-full text-xs">
+            <tbody>
+              {items.filter((i) => i.kind === k).map((i) => (
+                <tr key={i.key} className="border-t border-border-subtle align-top">
+                  <td className="py-1.5 pr-3">
+                    <span className="font-medium text-content-primary">{i.property}</span>
+                    <span className="block text-content-secondary">{i.label}</span>
+                    {i.note && <span className="block text-content-muted">{i.note}</span>}
+                  </td>
+                  <td className="py-1.5 pr-3 text-right whitespace-nowrap text-content-muted">{i.when}</td>
+                  <td className="py-1.5 text-right tabular-nums font-medium">{i.amount}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+      {emails.length > 0 && (
+        <div className="space-y-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-content-muted">Email drafts for the manager</h4>
+          {emails.map((e, n) => (
+            <details key={n} className="rounded-lg border border-border-subtle p-3">
+              <summary className="cursor-pointer text-sm text-content-primary">
+                {e.property}: {e.subject}
+              </summary>
+              <pre className="mt-2 whitespace-pre-wrap font-sans text-sm text-content-secondary">{e.body}</pre>
+              <div className="mt-2">
+                <CopyButton text={`Subject: ${e.subject}\n\n${e.body}`} />
+              </div>
+            </details>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function TaxWatchDetails({ preview }: { preview: Record<string, unknown> }) {
   const items = (preview.items as TaxWatchItem[] | undefined) ?? [];
@@ -184,7 +261,7 @@ function CrossCheckDetails({ preview }: { preview: Record<string, unknown> }) {
 }
 
 // Items that change nothing: one "Mark reviewed" button, no undo
-const REVIEW_ONLY = ["document.crosscheck", "reconciliation.report", "tax.watch"];
+const REVIEW_ONLY = ["document.crosscheck", "reconciliation.report", "tax.watch", "property.watch"];
 
 type Change = { field: string; from: string | null; to: string | null };
 type IntakeItem = { label: string; action_type: string; summary?: string; changes?: Change[] | null; warnings?: string[] };
@@ -274,6 +351,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
   const isCheck = p.action_type === "document.crosscheck";
   const isRecon = p.action_type === "reconciliation.report";
   const isTax = p.action_type === "tax.watch";
+  const isProp = p.action_type === "property.watch";
 
   return (
     <div className="space-y-3">
@@ -315,6 +393,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
       {isCheck && <CrossCheckDetails preview={preview} />}
       {isRecon && <ReconciliationDetails preview={preview} />}
       {isTax && <TaxWatchDetails preview={preview} />}
+      {isProp && <PropertyWatchDetails preview={preview} />}
       <details className="text-xs">
         <summary className="cursor-pointer text-content-muted">Exact change (payload)</summary>
         <pre className="mt-2 p-3 bg-subtle rounded-lg overflow-x-auto">{JSON.stringify(p.payload, null, 2)}</pre>
@@ -410,6 +489,7 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
   const [reconMsg, setReconMsg] = useState<string | null>(null);
   const [catBusy, setCatBusy] = useState(false);
   const [taxBusy, setTaxBusy] = useState(false);
+  const [propBusy, setPropBusy] = useState(false);
 
   const load = useCallback(() => {
     setError(null);
@@ -440,6 +520,25 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
       setReconMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setReconBusy(false);
+    }
+  }
+
+  async function propertyWatch() {
+    setPropBusy(true);
+    setReconMsg(null);
+    try {
+      const r = await runPropertyWatch();
+      setReconMsg(
+        r.new_items
+          ? `${r.new_items} property item(s) and ${r.emails} email draft(s) are waiting below.` +
+              (r.problem ? ` ${r.problem}` : "")
+          : "Nothing new on the properties" + (r.already_reviewed ? ` (${r.already_reviewed} already reviewed).` : "."),
+      );
+      load();
+    } catch (e) {
+      setReconMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPropBusy(false);
     }
   }
 
@@ -483,10 +582,14 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
     <div>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <p className="text-xs text-content-muted">
-          Agents run on their own: categorizer daily, tax watcher on the 5th, reconciliation on the 20th.
+          Agents run on their own: categorizer daily, property watchdog Mondays, tax watcher on the 5th,
+          reconciliation on the 20th.
           {reconMsg && <span className="block text-content-secondary">{reconMsg}</span>}
         </p>
         <span className="flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" loading={propBusy} onClick={propertyWatch}>
+            Run property watchdog
+          </Button>
           <Button size="sm" variant="secondary" loading={taxBusy} onClick={taxWatch}>
             Run tax watcher
           </Button>

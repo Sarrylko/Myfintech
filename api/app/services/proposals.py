@@ -734,6 +734,34 @@ class TaxWatchReport(BaseModel):
     items: list[TaxWatchItem] = Field(min_length=1, max_length=50)
 
 
+class PropertyWatchItem(BaseModel):
+    key: str = Field(min_length=1, max_length=200)
+    kind: Literal["spend", "renewal", "vacancy"]
+    property: str = Field(max_length=500)
+    label: str = Field(min_length=1, max_length=300)
+    amount: str | None = None
+    when: str | None = None
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class EmailDraft(BaseModel):
+    property: str = Field(max_length=500)
+    topic: str = Field(max_length=100)
+    subject: str = Field(max_length=300)
+    body: str = Field(max_length=5000)
+
+
+class PropertyWatchReport(BaseModel):
+    items: list[PropertyWatchItem] = Field(min_length=1, max_length=100)
+    emails: list[EmailDraft] = Field(default_factory=list)
+
+
+async def _propwatch_preview(db: AsyncSession, hh: uuid.UUID, p: PropertyWatchReport) -> dict:
+    return {"summary": f"{len(p.items)} property item(s), {len(p.emails)} email draft(s)",
+            "items": [i.model_dump() for i in p.items], "emails": [e.model_dump() for e in p.emails],
+            "warnings": []}
+
+
 async def _taxwatch_preview(db: AsyncSession, hh: uuid.UUID, p: TaxWatchReport) -> dict:
     return {"summary": f"{p.year} tax: {sum(1 for i in p.items if i.kind != 'driver')} item(s) to look at",
             "items": [i.model_dump() for i in p.items], "warnings": []}
@@ -863,6 +891,10 @@ ACTION_TYPES: dict[str, ActionType] = {
     "document.crosscheck": ActionType(
         DocumentCrossCheck, "Differences between a tax form and the app, for a person to review (changes nothing)",
         _crosscheck_preview, _crosscheck_apply, _crosscheck_revert),
+    "property.watch": ActionType(
+        PropertyWatchReport, "Manager spending over the limit, leases ending, vacancies; with email drafts "
+                             "(changes nothing)",
+        _propwatch_preview, _crosscheck_apply, _crosscheck_revert),
     "tax.watch": ActionType(
         TaxWatchReport, "The tax projection moved, or an estimated payment is due (changes nothing)",
         _taxwatch_preview, _crosscheck_apply, _crosscheck_revert),

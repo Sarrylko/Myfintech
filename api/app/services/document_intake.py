@@ -633,8 +633,10 @@ def _after_statement(dtype: str, hh: uuid.UUID) -> None:
     if dtype != "owner_statement":
         return
     try:
+        from app.services.property_watchdog import watch_household
         from app.services.reconciliation import reconcile_household
         reconcile_household.delay(str(hh))
+        watch_household.delay(str(hh))
     except Exception as e:  # noqa: BLE001 — reconciliation also runs monthly
         log.warning("Couldn't queue reconciliation after a statement: %s", e)
 

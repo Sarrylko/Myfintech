@@ -3664,6 +3664,19 @@ export async function runReconciliation(): Promise<ReconciliationResult> {
   return apiFetch<ReconciliationResult>("/api/v1/reconciliation/run", { method: "POST" });
 }
 
+// ─── Property watchdog ────────────────────────
+export interface PropertyWatchResult {
+  new_items: number;
+  already_reviewed: number;
+  emails: number;
+  report_id: string | null;
+  problem: string | null;
+}
+
+export async function runPropertyWatch(): Promise<PropertyWatchResult> {
+  return apiFetch<PropertyWatchResult>("/api/v1/property-watch/run", { method: "POST" });
+}
+
 // ─── Tax watcher ──────────────────────────────
 export interface TaxWatchResult {
   year: number;
