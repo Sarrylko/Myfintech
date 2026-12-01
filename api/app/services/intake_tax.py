@@ -287,6 +287,12 @@ async def _1099(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: 
     findings: list[dict] = []
     matched: list[str] = []
     forms = [f"1099-{k.upper()}" for k, v in sec.items() if v]
+    filed = getattr(doc.row, "reference_year", None)
+    if filed and filed != year:
+        findings.append({"label": f"Filed under {filed}, but the form is for {year}", "document_value": str(year),
+                         "app_value": str(filed), "difference": None,
+                         "note": f"Compared with the app's {year} figures. If this is last year's form, the {filed} "
+                                 f"form from {payer} may still be missing; otherwise change the document's year."})
 
     if not accounts and (sec["int"] or sec["div"] or sec["b"]):
         reported = [(label, _num((sec[k] or {}).get(f))) for k, f, label in (
