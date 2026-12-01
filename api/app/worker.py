@@ -90,4 +90,5 @@ celery_app.conf.include = [
     "app.services.gmail_watch",
     "app.services.financial_picture",
     "app.services.receipt_tasks",
+    "app.services.document_intake",
 ]

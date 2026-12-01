@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { DocumentIntakeControl, useDocumentIntakes } from "@/components/DocumentIntakeStatus";
 import {
   listFinancialDocuments,
   uploadFinancialDocument,
@@ -141,6 +142,7 @@ export default function DocumentsTab({
   const [downloading, setDownloading] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [err, setErr] = useState("");
+  const intakes = useDocumentIntakes("financial");
 
   useEffect(() => {
     loadDocs();
@@ -183,6 +185,7 @@ export default function DocumentsTab({
           description: uploadDescription.trim() || null,
         });
       setDocs((prev) => [doc, ...prev]);
+      if (doc.category === "pay_stub") setTimeout(intakes.reload, 1500);
       setSelectedFile(null);
       setUploadDescription("");
     } catch (e) {
@@ -380,6 +383,9 @@ export default function DocumentsTab({
                       </span>
                       {doc.description && (
                         <span className="text-xs text-gray-500 italic truncate">{doc.description}</span>
+                      )}
+                      {doc.category === "pay_stub" && (
+                        <DocumentIntakeControl intake={intakes.byDoc[doc.id]} onRun={() => intakes.run(doc.id)} />
                       )}
                     </div>
                   </div>

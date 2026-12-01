@@ -86,3 +86,33 @@ class AgentProposal(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     reverted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when a built-in agent (not a key holder) proposed it, e.g. "Document intake agent"
+    source: Mapped[str | None] = mapped_column(String(60))
+
+
+class DocumentIntake(Base):
+    """One run of the document intake agent over one stored document.
+
+    The local model reads the document; the result becomes one proposal (or a note that
+    nothing needs changing). The latest row per document is its current status.
+    """
+    __tablename__ = "document_intakes"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    household_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("households.id", ondelete="CASCADE"), index=True
+    )
+    doc_kind: Mapped[str] = mapped_column(String(20))          # financial | property | business | lease
+    doc_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    status: Mapped[str] = mapped_column(String(20), server_default="queued")
+    # queued | running | waiting_ai | proposed | no_changes | unsupported | failed
+    detected_type: Mapped[str | None] = mapped_column(String(30))   # paystub | owner_statement | …
+    extracted: Mapped[dict | None] = mapped_column(JSONB)            # the local model's structured reading
+    summary: Mapped[str | None] = mapped_column(Text)               # one line for the document list
+    proposal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_proposals.id", ondelete="SET NULL")
+    )
+    error: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))

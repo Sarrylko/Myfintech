@@ -15,6 +15,8 @@ from app.core.deps import get_current_user
 from app.models.financial_document import FinancialDocument
 from app.models.user import User
 from app.schemas.financial_document import FinancialDocumentResponse
+from app.services.document_intake import intake_type
+from app.services.document_intake import queue as queue_intake
 from app.services.pdf_extractor import extract_pdf_text
 
 log = logging.getLogger(__name__)
@@ -153,6 +155,11 @@ async def upload_financial_document(
     await db.flush()
     await db.refresh(doc)
     asyncio.create_task(_trigger_doc_ingest())
+    if intake_type("financial", doc.category):
+        try:
+            await queue_intake(db, user.household_id, "financial", doc.id)
+        except Exception as exc:  # the upload still succeeds; intake can be run from the button
+            log.warning("Couldn't start document intake for %s: %s", doc.id, exc)
     return doc
 
 

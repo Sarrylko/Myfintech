@@ -1,0 +1,554 @@
+"""Document intake agent.
+
+When a supported document is uploaded (or someone presses "Run intake"), the
+household's LOCAL model reads it, the numbers are checked, matched against what the
+app already has, and turned into one `document.intake` proposal for a person to
+approve. Nothing is written to the household's data until then, and the document
+never leaves the home network (Hybrid AI).
+
+Supported so far:
+  financial / pay_stub          → the person's full-year salary figures
+  property  / owner_statement   → rent received and manager fees/repairs
+"""
+
+import asyncio
+import json
+import logging
+import re
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
+
+from pydantic import ValidationError
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.models.agent import AgentProposal, DocumentIntake
+from app.models.property import Property
+from app.models.property_details import MaintenanceExpense
+from app.models.rental import Lease, Payment, Tenant, Unit
+from app.models.user import User
+from app.services import document_qa, local_llm
+from app.services.pdf_extractor import extract_pdf_text
+from app.services.proposals import ACTION_TYPES, ProposalError, parse_payload
+from app.worker import celery_app
+
+log = logging.getLogger(__name__)
+
+SOURCE = "Document intake agent"
+SUPPORTED = {("financial", "pay_stub"): "paystub", ("property", "owner_statement"): "owner_statement"}
+MATCH_DAYS = 10          # a recorded payment/expense within this many days with the same amount is "already recorded"
+CENT = Decimal("0.01")
+
+
+class IntakeError(ValueError):
+    """The document can't be turned into a proposal; the message is shown on the document."""
+
+
+def intake_type(kind: str, category: str | None) -> str | None:
+    return SUPPORTED.get((kind, category or ""))
+
+
+# ─── Small helpers ───────────────────────────────────────────────────────────
+
+def _num(v: Any) -> Decimal | None:
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float, Decimal)):
+        d = Decimal(str(v))
+    else:
+        s = str(v).strip().replace("$", "").replace(",", "")
+        neg = s.startswith("(") and s.endswith(")")
+        s = s.strip("()")
+        try:
+            d = Decimal(s)
+        except InvalidOperation:
+            return None
+        d = -d if neg else d
+    return d.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _date(v: Any) -> date | None:
+    if not v:
+        return None
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"):
+        try:
+            return datetime.strptime(str(v).strip()[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _m(d: Decimal | None) -> str | None:
+    return None if d is None else f"{d:,.2f}"
+
+
+def _words(s: str | None) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", (s or "").lower()) if len(w) > 1}
+
+
+def _check(name: str, ok: bool, message: str) -> dict:
+    return {"check": name, "ok": ok, "message": message}
+
+
+async def _read(doc: "document_qa._Doc") -> tuple[str | None, list[str] | None]:
+    """The document's text, or page images for the vision model when it has no text layer."""
+    text = getattr(doc.row, "extracted_text", None)
+    if not text and doc.row.content_type == "application/pdf":
+        text = await asyncio.to_thread(extract_pdf_text, str(doc.path))
+    if text:
+        return text[: document_qa.MAX_TEXT_CHARS], None
+    if doc.row.content_type == "application/pdf":
+        images, _ = await asyncio.to_thread(document_qa._page_images, doc.path)
+        return None, images
+    if doc.row.content_type in document_qa.IMAGE_TYPES:
+        import base64
+        return None, [base64.standard_b64encode(await asyncio.to_thread(doc.path.read_bytes)).decode()]
+    raise IntakeError(f"Can't read {doc.row.content_type} files")
+
+
+async def _extract(system: str, text: str | None, images: list[str] | None) -> dict:
+    """Ask the local model for JSON; one retry if it isn't valid."""
+    user: dict[str, Any] = {"role": "user", "content": f"Document:\n\n{text}" if text else "The document is attached as images."}
+    if images:
+        user["images"] = images
+    model = None if text else settings.local_vision_model
+    messages = [{"role": "system", "content": system}, user]
+    for attempt in range(2):
+        raw = await local_llm.chat(messages, model=model, num_ctx=16384, json_format=True, temperature=0)
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return data
+        except json.JSONDecodeError:
+            pass
+        messages = messages + [{"role": "assistant", "content": raw},
+                               {"role": "user", "content": "That wasn't valid JSON. Reply with the JSON object only."}]
+    raise IntakeError("The local model didn't return readable data for this document")
+
+
+# ─── Paystubs ────────────────────────────────────────────────────────────────
+
+PAYSTUB_LINES = (
+    "gross_pay", "federal_taxable_wages", "medicare_wages", "federal_income_tax", "state_income_tax",
+    "social_security_tax", "medicare_tax", "traditional_401k", "roth_401k", "hsa", "health_insurance",
+    "fsa", "group_term_life", "other_deductions", "net_pay",
+)
+DEDUCTIONS = ("federal_income_tax", "state_income_tax", "social_security_tax", "medicare_tax",
+              "traditional_401k", "roth_401k", "hsa", "health_insurance", "fsa", "other_deductions")
+# paystub line -> salary_withholdings field
+TO_SALARY = {
+    "gross_pay": "gross_wages", "federal_taxable_wages": "federal_wages", "medicare_wages": "medicare_wages",
+    "federal_income_tax": "federal_income_tax", "state_income_tax": "state_income_tax",
+    "social_security_tax": "social_security_tax", "medicare_tax": "medicare_tax",
+    "traditional_401k": "traditional_401k", "roth_401k": "roth_401k", "hsa": "hsa",
+    "health_insurance": "health_insurance", "fsa": "fsa_section125", "group_term_life": "group_term_life",
+}
+
+PAYSTUB_PROMPT = """You read one US paystub and return its figures as JSON. Return only this object:
+{
+  "employee_name": string, "employer_name": string,
+  "pay_date": "YYYY-MM-DD", "period_start": "YYYY-MM-DD", "period_end": "YYYY-MM-DD",
+  "pay_frequency": "weekly" | "biweekly" | "semimonthly" | "monthly" | null,
+  "lines": {
+""" + ",\n".join(f'    "{k}": {{"current": number|null, "ytd": number|null}}' for k in PAYSTUB_LINES) + """
+  }
+}
+Meaning of the lines:
+- gross_pay: total gross earnings. federal_taxable_wages / medicare_wages: only if the stub shows them.
+- federal_income_tax, state_income_tax, social_security_tax (OASDI), medicare_tax (include additional Medicare).
+- traditional_401k: pre-tax 401(k); roth_401k: Roth 401(k); hsa: HSA payroll deductions.
+- health_insurance: pre-tax medical + dental + vision premiums combined. fsa: FSA deductions.
+- group_term_life: imputed income for group-term life (an earning, not a deduction).
+- other_deductions: every other deduction not listed above, combined. net_pay: take-home pay.
+"current" is this pay period, "ytd" is year to date. Use positive numbers without $ or commas.
+Use null when the stub doesn't show a value. Don't guess and don't calculate."""
+
+
+def _remaining_paydays(pay_date: date, freq: str) -> int:
+    year_end = date(pay_date.year, 12, 31)
+    if freq in ("weekly", "biweekly"):
+        step, n, d = (7 if freq == "weekly" else 14), 0, pay_date
+        while (d := d + timedelta(days=step)) <= year_end:
+            n += 1
+        return n
+    if freq == "semimonthly":
+        return 2 * (12 - pay_date.month) + (1 if pay_date.day <= 15 else 0)
+    return 12 - pay_date.month   # monthly
+
+
+def _frequency(data: dict, checks: list[dict]) -> str:
+    f = (data.get("pay_frequency") or "").lower().replace("-", "")
+    if f in ("weekly", "biweekly", "semimonthly", "monthly"):
+        return f
+    start, end = _date(data.get("period_start")), _date(data.get("period_end"))
+    if start and end:
+        days = (end - start).days + 1
+        for lo, hi, name in ((6, 8, "weekly"), (13, 15, "biweekly"), (15, 17, "semimonthly"), (27, 32, "monthly")):
+            if lo <= days <= hi:
+                return name
+    checks.append(_check("frequency", False, "Couldn't tell how often this person is paid; assumed every two weeks."))
+    return "biweekly"
+
+
+async def _household_user(db: AsyncSession, hh: uuid.UUID, owner_id: uuid.UUID | None, name: str | None) -> User:
+    users = (await db.execute(select(User).where(User.household_id == hh, User.is_active.is_(True)))).scalars().all()
+    if owner_id:
+        for u in users:
+            if u.id == owner_id:
+                return u
+    want = _words(name)
+    scored = sorted(((len(want & _words(u.full_name)), u) for u in users), key=lambda x: -x[0])
+    if scored and scored[0][0] >= 1 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+        return scored[0][1]
+    raise IntakeError("Couldn't tell whose paystub this is. Set the document's owner and run intake again.")
+
+
+async def _paystub(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: dict) -> dict:
+    lines = data.get("lines") or {}
+    cur = {k: _num((lines.get(k) or {}).get("current")) for k in PAYSTUB_LINES}
+    ytd = {k: _num((lines.get(k) or {}).get("ytd")) for k in PAYSTUB_LINES}
+    pay_date = _date(data.get("pay_date")) or _date(data.get("period_end"))
+    if not pay_date:
+        raise IntakeError("Couldn't read the pay date")
+    if not ytd["gross_pay"]:
+        raise IntakeError("Couldn't read year-to-date gross pay")
+    checks: list[dict] = []
+
+    # Does the stub add up? gross - deductions = net (this period, and year to date when shown)
+    for label, vals, tol in (("this period", cur, Decimal("1.00")), ("year to date", ytd, Decimal("5.00"))):
+        if vals["gross_pay"] is not None and vals["net_pay"] is not None:
+            calc = vals["gross_pay"] - sum((vals[k] or Decimal(0)) for k in DEDUCTIONS)
+            diff = abs(calc - vals["net_pay"])
+            checks.append(_check(f"net_{label}", diff <= tol,
+                                 f"Gross minus deductions {'matches' if diff <= tol else 'is off from'} net pay "
+                                 f"{label} ({_m(calc)} vs {_m(vals['net_pay'])})"))
+    bad = [k for k in PAYSTUB_LINES if cur[k] is not None and ytd[k] is not None and ytd[k] < cur[k]]
+    if bad:
+        checks.append(_check("ytd", False, f"Year-to-date is less than this period for: {', '.join(bad)}"))
+
+    freq = _frequency(data, checks)
+    remaining = _remaining_paydays(pay_date, freq)
+
+    # Full-year figures: year to date plus this paycheck repeated for each payday left in the year
+    full = {k: ytd[k] + (cur[k] or Decimal(0)) * remaining for k in TO_SALARY if ytd[k] is not None}
+    pretax = sum(full.get(k, Decimal(0)) for k in ("hsa", "health_insurance", "fsa"))
+    if "federal_taxable_wages" not in full and "gross_pay" in full:
+        full["federal_taxable_wages"] = full["gross_pay"] - pretax - full.get("traditional_401k", Decimal(0))
+        checks.append(_check("federal_wages", True, "Federal taxable wages weren't on the stub; worked out as gross "
+                                                    "minus pre-tax 401(k), health, HSA and FSA."))
+    if "medicare_wages" not in full and "gross_pay" in full:
+        full["medicare_wages"] = full["gross_pay"] - pretax
+        checks.append(_check("medicare_wages", True, "Medicare wages weren't on the stub; worked out as gross "
+                                                     "minus pre-tax health, HSA and FSA."))
+
+    user = await _household_user(db, hh, getattr(doc.row, "owner_user_id", None), data.get("employee_name"))
+    values = {TO_SALARY[k]: str(v) for k, v in full.items()}
+    if getattr(doc.row, "reference_year", None) and doc.row.reference_year != pay_date.year:
+        checks.append(_check("year", False, f"The document is filed under {doc.row.reference_year} but was paid "
+                                            f"{pay_date}; using {pay_date.year}."))
+    item = {
+        "action_type": "salary.withholding.upsert",
+        "label": f"{user.full_name}'s {pay_date.year} salary figures",
+        "payload": {"user_id": str(user.id), "year": pay_date.year,
+                    "employer_name": data.get("employer_name") or None, "values": values},
+    }
+    how = ("Full-year figures = year to date on this stub" +
+           (f" plus this paycheck × {remaining} more {freq} payday(s) left in {pay_date.year}." if remaining
+            else f" (this is the last payday of {pay_date.year})."))
+    return {
+        "items": [item], "skipped": [], "checks": checks,
+        "title": f"Paystub {pay_date}: {user.full_name}'s {pay_date.year} salary figures",
+        "rationale": f"Read from {doc.row.filename} by the local model. {how}",
+        "summary": f"Paystub {pay_date} for {user.full_name} ({freq}, {remaining} payday(s) left)",
+    }
+
+
+# ─── Owner statements ────────────────────────────────────────────────────────
+
+LINE_KINDS = ("rent", "management_fee", "leasing_fee", "repair", "maintenance", "utility", "hoa", "insurance",
+              "property_tax", "other_expense", "owner_payout", "security_deposit", "other_income")
+INCOME_KINDS = ("rent", "other_income", "security_deposit")
+EXPENSE_TO_CATEGORY = {"management_fee": "management_fee", "leasing_fee": "leasing_fee", "repair": "repair",
+                       "maintenance": "repair", "utility": "other", "other_expense": "other"}
+SKIP_REASON = {
+    "owner_payout": "Payout to you (the bank deposit), not income or an expense",
+    "security_deposit": "Security deposit held, not rent",
+    "other_income": "Other income isn't recorded automatically; add it by hand if needed",
+    "hoa": "HOA dues are tracked as property costs; check them there",
+    "insurance": "Insurance is tracked as a property cost; check it there",
+    "property_tax": "Property tax is tracked as a property cost; check it there",
+}
+
+STATEMENT_PROMPT = """You read one property manager's owner statement and return its lines as JSON.
+Return only this object:
+{
+  "manager_name": string, "period_start": "YYYY-MM-DD", "period_end": "YYYY-MM-DD",
+  "properties": [
+    {
+      "address": string,
+      "lines": [
+        {"date": "YYYY-MM-DD", "kind": one of [""" + ", ".join(f'"{k}"' for k in LINE_KINDS) + """],
+         "description": string, "tenant": string|null, "vendor": string|null, "amount": positive number}
+      ],
+      "total_income": number|null, "total_expenses": number|null, "owner_payout": number|null
+    }
+  ]
+}
+Rules:
+- One entry per property on the statement; one line per transaction row. Don't include balance
+  rows (beginning/ending balance) as lines.
+- "rent" is rent collected from a tenant. "owner_payout" is money paid out to the owner.
+- Fees the manager charges: "management_fee" (monthly percentage fee) or "leasing_fee" (new lease,
+  renewal or placement fee). Repairs and service calls: "repair" or "maintenance".
+- Amounts are positive numbers without $ or commas, whatever column they're in.
+- Use null when a total isn't shown. Don't guess and don't calculate."""
+
+
+def _addr_key(addr: str | None) -> tuple[str, set[str]]:
+    w = re.findall(r"[a-z0-9]+", (addr or "").lower())
+    num = next((x for x in w if x.isdigit()), "")
+    stop = {"dr", "drive", "rd", "road", "st", "street", "ave", "avenue", "ct", "court", "way", "ln", "lane",
+            "unit", "apt", "il", "s", "n", "e", "w"}
+    return num, {x for x in w if not x.isdigit() and x not in stop and len(x) > 2}
+
+
+def _match_property(addr: str | None, props: list[Property]) -> Property | None:
+    num, words = _addr_key(addr)
+    best, best_score = None, 0
+    for p in props:
+        pnum, pwords = _addr_key(p.address)
+        score = (2 if num and num == pnum else 0) + len(words & pwords)
+        if score > best_score:
+            best, best_score = p, score
+    return best if best_score >= 2 else None
+
+
+async def _leases_on(db: AsyncSession, property_id: uuid.UUID) -> list[tuple[Lease, Tenant | None]]:
+    rows = (await db.execute(
+        select(Lease, Tenant).join(Unit, Unit.id == Lease.unit_id).outerjoin(Tenant, Tenant.id == Lease.tenant_id)
+        .where(Unit.property_id == property_id)
+    )).all()
+    return [(r[0], r[1]) for r in rows]
+
+
+def _pick_lease(leases: list[tuple[Lease, Tenant | None]], on: date, tenant: str | None) -> Lease | None:
+    live = [(lz, t) for lz, t in leases
+            if lz.lease_start <= on + timedelta(days=MATCH_DAYS)
+            and (lz.lease_end is None or lz.lease_end >= on - timedelta(days=31))]
+    if tenant:
+        want = _words(tenant)
+        named = [lz for lz, t in live if t and want & _words(t.name)]
+        if len(named) == 1:
+            return named[0]
+    return live[0][0] if len(live) == 1 else None
+
+
+async def _owner_statement(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: dict) -> dict:
+    props = (await db.execute(select(Property).where(Property.household_id == hh))).scalars().all()
+    upload_prop = next((p for p in props if p.id == getattr(doc.row, "property_id", None)), None)
+    sections = data.get("properties") or []
+    if not sections:
+        raise IntakeError("No property lines found on the statement")
+
+    items, skipped, checks, touched = [], [], [], []
+    for sec in sections:
+        prop = _match_property(sec.get("address"), props)
+        if prop is None and len(sections) == 1:
+            prop = upload_prop
+        if prop is None:
+            skipped.append({"line": sec.get("address") or "unknown property",
+                            "reason": "Couldn't match this address to a property in the app"})
+            continue
+        if upload_prop and prop.id != upload_prop.id and len(sections) == 1:
+            checks.append(_check("property", False, f"Uploaded under {upload_prop.address} but the statement is "
+                                                    f"for {prop.address}; used {prop.address}."))
+        touched.append(prop.address)
+        lines = sec.get("lines") or []
+
+        # Do the lines add up to the statement's own totals?
+        inc = sum((_num(x.get("amount")) or Decimal(0)) for x in lines if x.get("kind") in INCOME_KINDS)
+        exp = sum((_num(x.get("amount")) or Decimal(0)) for x in lines
+                  if x.get("kind") not in INCOME_KINDS and x.get("kind") != "owner_payout")
+        for label, got, want in (("income", inc, _num(sec.get("total_income"))),
+                                 ("expenses", exp, _num(sec.get("total_expenses")))):
+            if want is not None:
+                ok = abs(got - want) <= Decimal("1.00")
+                checks.append(_check(f"{label}_{prop.address}", ok,
+                                     f"{prop.address}: {label} lines {'add up to' if ok else 'do not add up to'} the "
+                                     f"statement total ({_m(got)} vs {_m(want)})"))
+        payout = _num(sec.get("owner_payout"))
+        if payout is not None:
+            ok = abs((inc - exp) - payout) <= Decimal("1.00")
+            checks.append(_check(f"payout_{prop.address}", ok,
+                                 f"{prop.address}: income minus expenses {'matches' if ok else 'is off from'} the "
+                                 f"payout ({_m(inc - exp)} vs {_m(payout)}); a reserve or carried balance can explain a gap"))
+
+        leases = await _leases_on(db, prop.id)
+        for x in lines:
+            kind, amount, when = x.get("kind"), _num(x.get("amount")), _date(x.get("date"))
+            desc = (x.get("description") or kind or "line").strip()[:200]
+            label = f"{prop.address}: {desc} {_m(amount)} on {when}"
+            if kind in SKIP_REASON:
+                skipped.append({"line": label, "reason": SKIP_REASON[kind]})
+                continue
+            if not amount or amount <= 0 or when is None:
+                skipped.append({"line": label, "reason": "Couldn't read the amount or date"})
+                continue
+            lo, hi = when - timedelta(days=MATCH_DAYS), when + timedelta(days=MATCH_DAYS)
+            if kind == "rent":
+                lease = _pick_lease(leases, when, x.get("tenant"))
+                if lease is None:
+                    skipped.append({"line": label, "reason": "Couldn't tell which lease this rent belongs to"})
+                    continue
+                dup = (await db.execute(select(Payment).where(
+                    Payment.lease_id == lease.id, Payment.amount == amount,
+                    Payment.payment_date.between(lo, hi)))).scalars().first()
+                if dup:
+                    skipped.append({"line": label, "reason": f"Already recorded (payment on {dup.payment_date})"})
+                    continue
+                items.append({"action_type": "lease.payment.add", "label": f"Rent {_m(amount)} on {when} — {prop.address}",
+                              "payload": {"lease_id": str(lease.id), "payment_date": when.isoformat(),
+                                          "amount": str(amount), "method": "other",
+                                          "notes": f"From owner statement {doc.row.filename}"}})
+            elif kind in EXPENSE_TO_CATEGORY:
+                dup = (await db.execute(select(MaintenanceExpense).where(
+                    MaintenanceExpense.property_id == prop.id, MaintenanceExpense.amount == amount,
+                    MaintenanceExpense.expense_date.between(lo, hi)))).scalars().first()
+                if dup:
+                    skipped.append({"line": label, "reason": f"Already recorded ('{dup.description}' on {dup.expense_date})"})
+                    continue
+                items.append({"action_type": "property.expense.add",
+                              "label": f"{desc} {_m(amount)} on {when} — {prop.address}",
+                              "payload": {"property_id": str(prop.id), "expense_date": when.isoformat(),
+                                          "amount": str(amount), "category": EXPENSE_TO_CATEGORY[kind],
+                                          "description": desc, "vendor": (x.get("vendor") or data.get("manager_name") or None),
+                                          "notes": f"From owner statement {doc.row.filename}"}})
+            else:
+                skipped.append({"line": label, "reason": f"Line type '{kind}' isn't handled"})
+
+    period = " to ".join(filter(None, [data.get("period_start"), data.get("period_end")])) or "statement"
+    places = ", ".join(dict.fromkeys(touched)) or "no matched property"
+    return {
+        "items": items, "skipped": skipped, "checks": checks,
+        "title": f"Owner statement {period}: {len(items)} change(s) for {places}"[:200],
+        "rationale": (f"Read from {doc.row.filename} by the local model. Rent becomes lease payments and manager "
+                      f"fees/repairs become property expenses. Lines already in the app (same amount within "
+                      f"{MATCH_DAYS} days) and payouts are skipped; see the skipped list."),
+        "summary": f"Owner statement {period}: {len(items)} new, {len(skipped)} skipped",
+    }
+
+
+# ─── Running an intake ───────────────────────────────────────────────────────
+
+PROMPTS = {"paystub": PAYSTUB_PROMPT, "owner_statement": STATEMENT_PROMPT}
+BUILDERS = {"paystub": _paystub, "owner_statement": _owner_statement}
+
+
+async def queue(db: AsyncSession, household_id: uuid.UUID, kind: str, doc_id: uuid.UUID) -> DocumentIntake:
+    """Create an intake row and hand it to the worker. The caller has checked the document is supported."""
+    row = DocumentIntake(household_id=household_id, doc_kind=kind, doc_id=doc_id, status="queued")
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    run_intake_task.delay(str(row.id))
+    return row
+
+
+async def _set(db: AsyncSession, row: DocumentIntake, **fields) -> None:
+    for k, v in fields.items():
+        setattr(row, k, v)
+    row.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+
+async def _reset(db: AsyncSession, row: DocumentIntake) -> None:
+    """Roll back a failed attempt and reload the intake row (async sessions can't lazy-load)."""
+    await db.rollback()
+    await db.refresh(row)
+
+
+async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
+    """Read the document and create the proposal. Raises LocalLLMUnavailable so the task can retry."""
+    row = (await db.execute(select(DocumentIntake).where(DocumentIntake.id == intake_id))).scalar_one()
+    await _set(db, row, status="running", attempts=row.attempts + 1, error=None)
+    hh = row.household_id
+    try:
+        doc = await document_qa._load(db, hh, row.doc_kind, row.doc_id)
+        dtype = intake_type(row.doc_kind, getattr(doc.row, "category", None))
+        if dtype is None:
+            await _set(db, row, status="unsupported", summary="This document type isn't handled by intake yet")
+            return row
+        if not doc.path.exists():
+            raise IntakeError("File not found on disk")
+
+        text, images = await _read(doc)
+        data = await _extract(PROMPTS[dtype], text, images)
+        built = await BUILDERS[dtype](db, hh, doc, data)
+        await _set(db, row, detected_type=dtype, extracted=data)
+
+        if not built["items"]:
+            await _set(db, row, status="no_changes", summary=built["summary"] + " — nothing new to add")
+            return row
+
+        payload = {"document": {"kind": row.doc_kind, "id": str(row.doc_id), "filename": doc.row.filename},
+                   "items": built["items"], "skipped": built["skipped"], "checks": built["checks"]}
+        parsed = parse_payload("document.intake", payload)
+        preview = await ACTION_TYPES["document.intake"].preview(db, hh, parsed)
+
+        # A paystub whose figures already match needs no proposal
+        if dtype == "paystub" and all(not it.get("changes") for it in preview["items"]):
+            await _set(db, row, status="no_changes", summary=built["summary"] + " — figures already up to date")
+            return row
+
+        # A re-run replaces the earlier run's still-pending proposal for the same document
+        await db.execute(
+            update(AgentProposal)
+            .where(AgentProposal.id.in_(select(DocumentIntake.proposal_id).where(
+                DocumentIntake.doc_kind == row.doc_kind, DocumentIntake.doc_id == row.doc_id,
+                DocumentIntake.id != row.id, DocumentIntake.proposal_id.isnot(None))),
+                AgentProposal.status == "pending")
+            .values(status="rejected", error="Replaced by a newer intake run", decided_at=datetime.now(timezone.utc))
+        )
+        proposal = AgentProposal(household_id=hh, agent_key_id=None, source=SOURCE, action_type="document.intake",
+                                 title=built["title"], rationale=built["rationale"],
+                                 payload=parsed.model_dump(mode="json"), preview=preview)
+        db.add(proposal)
+        await db.flush()
+        await _set(db, row, status="proposed", proposal_id=proposal.id, summary=built["summary"])
+        return row
+    except local_llm.LocalLLMUnavailable:
+        await _reset(db, row)
+        await _set(db, row, status="waiting_ai", summary="Waiting for the local AI (is the GPU PC on?)")
+        raise
+    except (IntakeError, ProposalError, ValidationError, LookupError, document_qa.DocumentQAError) as e:
+        await _reset(db, row)
+        await _set(db, row, status="failed", error=str(e)[:2000])
+        return row
+    except Exception as e:  # noqa: BLE001 — record any failure on the document, then re-raise for the log
+        await _reset(db, row)
+        await _set(db, row, status="failed", error=f"Unexpected error: {e}"[:2000])
+        raise
+
+
+@celery_app.task(bind=True, name="app.services.document_intake.run_intake_task",
+                 max_retries=96, default_retry_delay=900)
+def run_intake_task(self, intake_id: str) -> None:
+    """Worker entry point. Retries every 15 minutes for up to a day while the local model is off."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    async def _go():
+        engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                await run(db, uuid.UUID(intake_id))
+        finally:
+            await engine.dispose()
+
+    try:
+        asyncio.run(_go())
+    except local_llm.LocalLLMUnavailable as e:
+        log.info("Intake %s waiting for the local model: %s", intake_id, e)
+        raise self.retry(exc=e)

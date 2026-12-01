@@ -50,7 +50,7 @@ def _proposal_out(p: AgentProposal, key_names: dict[uuid.UUID, str]) -> dict:
         "after": p.after,
         "error": p.error,
         "agent_key_id": str(p.agent_key_id) if p.agent_key_id else None,
-        "agent_name": key_names.get(p.agent_key_id) if p.agent_key_id else None,
+        "agent_name": key_names.get(p.agent_key_id) if p.agent_key_id else p.source,
         "created_at": _ts(p.created_at),
         "decided_at": _ts(p.decided_at),
         "decided_by": str(p.decided_by) if p.decided_by else None,

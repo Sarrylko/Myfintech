@@ -38,7 +38,79 @@ const ACTION_LABEL: Record<string, string> = {
   "property.expense.add": "Add property expense",
   "lease.payment.add": "Record rent payment",
   "salary.withholding.upsert": "Update W-2 figures",
+  "document.intake": "From a document",
 };
+
+type Change = { field: string; from: string | null; to: string | null };
+type IntakeItem = { label: string; action_type: string; summary?: string; changes?: Change[] | null; warnings?: string[] };
+
+function ChangesTable({ changes }: { changes: Change[] }) {
+  return (
+    <table className="w-full text-xs">
+      <thead className="text-content-muted">
+        <tr>
+          <th className="text-left py-1 pr-3 font-medium">Field</th>
+          <th className="text-right py-1 pr-3 font-medium">Now</th>
+          <th className="text-right py-1 font-medium">Proposed</th>
+        </tr>
+      </thead>
+      <tbody>
+        {changes.map((c) => (
+          <tr key={c.field} className="border-t border-border-subtle">
+            <td className="py-1 pr-3">{c.field.replace(/_/g, " ")}</td>
+            <td className="py-1 pr-3 text-right tabular-nums text-content-muted">{c.from ?? "—"}</td>
+            <td className="py-1 text-right tabular-nums font-medium">{c.to ?? "—"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function IntakeDetails({ preview }: { preview: Record<string, unknown> }) {
+  const items = (preview.items as IntakeItem[] | undefined) ?? [];
+  const skipped = (preview.skipped as { line: string; reason: string }[] | undefined) ?? [];
+  const checks = (preview.checks as { check: string; ok: boolean; message: string }[] | undefined) ?? [];
+  return (
+    <div className="space-y-3">
+      <ol className="space-y-2">
+        {items.map((it, i) => (
+          <li key={i} className="rounded-lg border border-border-subtle p-3">
+            <p className="text-sm font-medium text-content-primary">{it.label}</p>
+            {it.summary && <p className="text-xs text-content-muted">{it.summary}</p>}
+            {it.changes && it.changes.length > 0 && (
+              <div className="mt-2">
+                <ChangesTable changes={it.changes} />
+              </div>
+            )}
+          </li>
+        ))}
+      </ol>
+      {checks.length > 0 && (
+        <ul className="text-xs space-y-0.5">
+          {checks.map((c, i) => (
+            <li key={i} className={c.ok ? "text-content-muted" : "text-orange-700 dark:text-orange-400"}>
+              {c.ok ? "✓" : "⚠"} {c.message}
+            </li>
+          ))}
+        </ul>
+      )}
+      {skipped.length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-content-muted">Not included ({skipped.length})</summary>
+          <ul className="mt-2 space-y-1">
+            {skipped.map((s, i) => (
+              <li key={i}>
+                <span className="text-content-secondary">{s.line}</span>
+                <span className="text-content-muted"> · {s.reason}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
 
 function when(ts: string | null): string {
   if (!ts) return "—";
@@ -52,9 +124,8 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
   const txns = Array.isArray(preview.transactions)
     ? (preview.transactions as { id: string; date: string; name: string; amount: string; current_category: string | null }[])
     : null;
-  const changes = Array.isArray(preview.changes)
-    ? (preview.changes as { field: string; from: string | null; to: string | null }[])
-    : null;
+  const changes = Array.isArray(preview.changes) ? (preview.changes as Change[]) : null;
+  const isIntake = p.action_type === "document.intake";
 
   return (
     <div className="space-y-3">
@@ -91,26 +162,8 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
           {txns.length > 50 && <p className="text-xs text-content-muted mt-1">…and {txns.length - 50} more</p>}
         </div>
       )}
-      {changes && changes.length > 0 && (
-        <table className="w-full text-xs">
-          <thead className="text-content-muted">
-            <tr>
-              <th className="text-left py-1 pr-3 font-medium">Field</th>
-              <th className="text-right py-1 pr-3 font-medium">Now</th>
-              <th className="text-right py-1 font-medium">Proposed</th>
-            </tr>
-          </thead>
-          <tbody>
-            {changes.map((c) => (
-              <tr key={c.field} className="border-t border-border-subtle">
-                <td className="py-1 pr-3">{c.field.replace(/_/g, " ")}</td>
-                <td className="py-1 pr-3 text-right tabular-nums text-content-muted">{c.from ?? "—"}</td>
-                <td className="py-1 text-right tabular-nums font-medium">{c.to ?? "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      {changes && changes.length > 0 && <ChangesTable changes={changes} />}
+      {isIntake && <IntakeDetails preview={preview} />}
       <details className="text-xs">
         <summary className="cursor-pointer text-content-muted">Exact change (payload)</summary>
         <pre className="mt-2 p-3 bg-subtle rounded-lg overflow-x-auto">{JSON.stringify(p.payload, null, 2)}</pre>

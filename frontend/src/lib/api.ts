@@ -3643,6 +3643,34 @@ export async function getAiStatus(): Promise<AiStatus> {
   return apiFetch<AiStatus>("/api/v1/ai/status");
 }
 
+// ─── Document intake agent ────────────────────
+export type DocumentIntakeStatus =
+  | "queued" | "running" | "waiting_ai" | "proposed" | "no_changes" | "unsupported" | "failed";
+
+export interface DocumentIntake {
+  id: string;
+  doc_kind: "financial" | "property" | "business" | "lease";
+  doc_id: string;
+  status: DocumentIntakeStatus;
+  detected_type: string | null;
+  summary: string | null;
+  error: string | null;
+  proposal_id: string | null;
+  attempts: number;
+  updated_at: string | null;
+}
+
+export async function listDocumentIntakes(kind: DocumentIntake["doc_kind"]): Promise<DocumentIntake[]> {
+  return apiFetch<DocumentIntake[]>(`/api/v1/document-intake?kind=${kind}`);
+}
+
+export async function runDocumentIntake(kind: DocumentIntake["doc_kind"], documentId: string): Promise<DocumentIntake> {
+  return apiFetch<DocumentIntake>("/api/v1/document-intake/run", {
+    method: "POST",
+    body: JSON.stringify({ kind, document_id: documentId }),
+  });
+}
+
 export async function createAgentKey(body: {
   name: string;
   scopes: string[];

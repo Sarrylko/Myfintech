@@ -15,6 +15,8 @@ from app.core.deps import get_current_user
 from app.models.property import Property, PropertyDocument
 from app.models.user import User
 from app.schemas.property_document import PropertyDocumentResponse
+from app.services.document_intake import intake_type
+from app.services.document_intake import queue as queue_intake
 from app.services.pdf_extractor import extract_pdf_text
 
 log = logging.getLogger(__name__)
@@ -154,6 +156,11 @@ async def upload_document(
     await db.flush()
     await db.refresh(doc)
     asyncio.create_task(_trigger_doc_ingest())
+    if intake_type("property", doc.category):
+        try:
+            await queue_intake(db, user.household_id, "property", doc.id)
+        except Exception as exc:  # the upload still succeeds; intake can be run from the button
+            log.warning("Couldn't start document intake for %s: %s", doc.id, exc)
     return doc
 
 

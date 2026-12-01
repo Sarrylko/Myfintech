@@ -53,6 +53,7 @@ import {
   PremiumFrequency,
   PropertyCreate,
 } from "@/lib/api";
+import { DocumentIntakeControl, useDocumentIntakes } from "@/components/DocumentIntakeStatus";
 import dynamic from "next/dynamic";
 
 const PropertyValuationChart = dynamic(() => import("@/components/properties/PropertyValuationChart"), { ssr: false });
@@ -2456,6 +2457,7 @@ const DOCUMENT_CATEGORIES = [
   { value: "deed", label: "Deed" },
   { value: "inspection", label: "Inspection" },
   { value: "appraisal", label: "Appraisal" },
+  { value: "owner_statement", label: "Owner Statement" },
   { value: "other", label: "Other" },
 ];
 
@@ -2466,6 +2468,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   deed: "bg-blue-100 text-blue-700",
   inspection: "bg-orange-100 text-orange-700",
   appraisal: "bg-indigo-100 text-indigo-700",
+  owner_statement: "bg-teal-100 text-teal-700",
   other: "bg-gray-100 text-gray-600",
 };
 
@@ -2497,6 +2500,7 @@ function DocumentsTab({
   const [downloading, setDownloading] = useState<string | null>(null);
   const [deletingDoc, setDeletingDoc] = useState<string | null>(null);
   const [err, setErr] = useState("");
+  const intakes = useDocumentIntakes("property");
 
   async function handleUpload() {
     if (!selectedFile) return;
@@ -2509,6 +2513,7 @@ function DocumentsTab({
         category || null,
         description.trim() || null);
       onUpdate([doc, ...docs]);
+      if (doc.category === "owner_statement") setTimeout(intakes.reload, 1500);
       setSelectedFile(null);
       setCategory("");
       setDescription("");
@@ -2613,6 +2618,9 @@ function DocumentsTab({
                   </span>
                   {doc.description && (
                     <span className="text-xs text-gray-500 italic truncate">{doc.description}</span>
+                  )}
+                  {doc.category === "owner_statement" && (
+                    <DocumentIntakeControl intake={intakes.byDoc[doc.id]} onRun={() => intakes.run(doc.id)} />
                   )}
                 </div>
               </div>

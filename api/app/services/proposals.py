@@ -350,6 +350,61 @@ async def _salary_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, a
     return {"restored": 1}
 
 
+# ─── document.intake (several changes read from one document) ────────────────
+
+BUNDLEABLE = ("salary.withholding.upsert", "lease.payment.add", "property.expense.add")
+
+
+class IntakeItem(BaseModel):
+    action_type: Literal[BUNDLEABLE]  # type: ignore[valid-type]
+    label: str = Field(min_length=1, max_length=300)
+    payload: dict
+
+
+class DocumentIntakeBundle(BaseModel):
+    document: dict = Field(description="{kind, id, filename} of the source document")
+    items: list[IntakeItem] = Field(min_length=1, max_length=100)
+    skipped: list[dict] = Field(default_factory=list, description="Lines read but not proposed, with the reason")
+    checks: list[dict] = Field(default_factory=list, description="Arithmetic checks on the extraction")
+
+
+async def _bundle_preview(db: AsyncSession, hh: uuid.UUID, p: DocumentIntakeBundle) -> dict:
+    items, warnings = [], []
+    for it in p.items:
+        spec = ACTION_TYPES[it.action_type]
+        sub = await spec.preview(db, hh, spec.payload.model_validate(it.payload))
+        items.append({"label": it.label, "action_type": it.action_type, "summary": sub.get("summary"),
+                      "changes": sub.get("changes"), "warnings": sub.get("warnings", [])})
+        warnings += [f"{it.label}: {w}" for w in sub.get("warnings", [])]
+    warnings += [c["message"] for c in p.checks if not c.get("ok")]
+    name = p.document.get("filename") or "document"
+    return {
+        "summary": f"{len(items)} change(s) read from {name}",
+        "items": items,
+        "skipped": p.skipped,
+        "checks": p.checks,
+        "warnings": warnings,
+    }
+
+
+async def _bundle_apply(db: AsyncSession, hh: uuid.UUID, p: DocumentIntakeBundle) -> tuple[dict, dict]:
+    befores, afters = [], []
+    for it in p.items:
+        spec = ACTION_TYPES[it.action_type]
+        b, a = await spec.apply(db, hh, spec.payload.model_validate(it.payload))
+        befores.append(b)
+        afters.append({"action_type": it.action_type, "after": a})
+    return {"items": befores}, {"items": afters}
+
+
+async def _bundle_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
+    results = []
+    # Undo in reverse order; any refusal aborts the whole undo (the caller rolls back)
+    for b, a in reversed(list(zip((before or {}).get("items", []), after.get("items", [])))):
+        results.append(await ACTION_TYPES[a["action_type"]].revert(db, hh, b, a["after"]))
+    return {"items": list(reversed(results))}
+
+
 # ─── Registry ────────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
@@ -374,6 +429,9 @@ ACTION_TYPES: dict[str, ActionType] = {
     "salary.withholding.upsert": ActionType(
         UpsertSalaryWithholding, "Create or update a person's full-year W-2 figures",
         _salary_preview, _salary_apply, _salary_revert),
+    "document.intake": ActionType(
+        DocumentIntakeBundle, "Several changes read from one document, approved and undone together",
+        _bundle_preview, _bundle_apply, _bundle_revert),
 }
 
 
