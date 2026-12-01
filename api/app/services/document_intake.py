@@ -150,12 +150,16 @@ async def _extract(system: str, text: str | None, images: list[str] | None) -> d
 PAYSTUB_LINES = (
     "gross_pay", "federal_taxable_wages", "medicare_wages", "federal_income_tax", "state_income_tax",
     "social_security_tax", "medicare_tax", "traditional_401k", "roth_401k", "hsa", "health_insurance",
-    "fsa", "group_term_life", "other_pretax_deductions", "other_posttax_deductions", "net_pay",
+    "fsa", "group_term_life", "net_pay",
 )
+# Deductions the stub itemizes and we read. Anything else (ESPP, after-tax items, dues…) is the
+# remainder gross − these − net, worked out here rather than read: models tend to read subtotal
+# lines ("total pre-tax deductions") into an "other" bucket and count items twice.
 DEDUCTIONS = ("federal_income_tax", "state_income_tax", "social_security_tax", "medicare_tax",
-              "traditional_401k", "roth_401k", "hsa", "health_insurance", "fsa",
-              "other_pretax_deductions", "other_posttax_deductions")
-# paystub line -> salary_withholdings field
+              "traditional_401k", "roth_401k", "hsa", "health_insurance", "fsa")
+PRETAX_CAFETERIA = ("hsa", "health_insurance", "fsa")      # reduce federal and Medicare wages
+# paystub line -> salary_withholdings field. Health insurance isn't written: W-2 box 12DD includes the
+# employer's share, which a paystub doesn't show.
 TO_SALARY = {
     "gross_pay": "gross_wages", "federal_taxable_wages": "federal_wages", "medicare_wages": "medicare_wages",
     "federal_income_tax": "federal_income_tax", "state_income_tax": "state_income_tax",
@@ -163,6 +167,7 @@ TO_SALARY = {
     "traditional_401k": "traditional_401k", "roth_401k": "roth_401k", "hsa": "hsa",
     "fsa": "fsa_section125", "group_term_life": "group_term_life",
 }
+WAGE_LINES = ("federal_taxable_wages", "medicare_wages")
 
 PAYSTUB_PROMPT = """You read one US paystub and return its figures as JSON. Return only this object:
 {
@@ -177,14 +182,14 @@ Meaning of the lines:
 - gross_pay: total gross earnings. federal_taxable_wages / medicare_wages: only if the stub shows them.
 - federal_income_tax, state_income_tax, social_security_tax (OASDI), medicare_tax (include additional Medicare).
 - traditional_401k: pre-tax 401(k); roth_401k: Roth 401(k); hsa: HSA payroll deductions.
-- health_insurance: pre-tax medical + dental + vision premiums combined. fsa: FSA deductions.
+- health_insurance: pre-tax medical + dental + vision premiums combined. fsa: health or dependent-care FSA.
 - group_term_life: imputed income for group-term life (an earning, not a deduction).
-- other_pretax_deductions: every other deduction taken before tax (dependent care FSA, commuter, etc.), combined.
-- other_posttax_deductions: every other deduction taken after tax (ESPP, after-tax 401(k), union dues,
-  garnishments, charity, etc.), combined. net_pay: take-home pay.
-Read each number from the correct column: a pay period amount is small compared with its year-to-date total.
-"current" is this pay period, "ytd" is year to date. Use positive numbers without $ or commas.
-Use null when the stub doesn't show a value. Don't guess and don't calculate."""
+- net_pay: take-home pay.
+Rules:
+- Use the individual line for each item, never a subtotal such as "total deductions" or "total pre-tax".
+- "current" is this pay period, "ytd" is year to date. A pay-period amount is small next to its
+  year-to-date total; keep the two columns apart.
+- Positive numbers without $ or commas. Use null when the stub doesn't show a value. Don't calculate."""
 
 
 def _remaining_paydays(pay_date: date, freq: str) -> int:
@@ -219,41 +224,55 @@ def _stub_values(data: dict) -> tuple[dict, dict]:
             {k: _num((lines.get(k) or {}).get("ytd")) for k in PAYSTUB_LINES})
 
 
-def _stub_problems(data: dict) -> tuple[Decimal, list[str]]:
-    """How far year-to-date gross minus deductions is from net (share of gross), and blocking problems."""
+def _unitemized(vals: dict) -> Decimal | None:
+    """Deductions the stub has beyond the ones we read: gross − itemized deductions − net."""
+    if vals["gross_pay"] is None or vals["net_pay"] is None:
+        return None
+    return vals["gross_pay"] - sum((vals[k] or Decimal(0)) for k in DEDUCTIONS) - vals["net_pay"]
+
+
+def _stub_problems(data: dict) -> list[str]:
+    """Signs the stub was misread (columns mixed up, items counted twice). Empty when it looks right."""
     cur, ytd = _stub_values(data)
     problems = []
     if not ytd["gross_pay"]:
-        problems.append("year-to-date gross pay is missing")
+        return ["year-to-date gross pay is missing"]
+    if ytd["net_pay"] is None:
+        problems.append("year-to-date net pay is missing")
     if cur["gross_pay"] is None:
         problems.append("this period's gross pay is missing")
-    elif ytd["gross_pay"] and cur["gross_pay"] > ytd["gross_pay"]:
+    elif cur["gross_pay"] > ytd["gross_pay"]:
         problems.append(f"this period's gross ({_m(cur['gross_pay'])}) is more than year to date "
                         f"({_m(ytd['gross_pay'])})")
-    elif ytd["gross_pay"] and cur["gross_pay"] == ytd["gross_pay"] and (_date(data.get("pay_date")) or date.min).month > 1:
+    elif cur["gross_pay"] == ytd["gross_pay"] and (_date(data.get("pay_date")) or date.min).month > 1:
         problems.append("this period's gross equals the year-to-date gross")
-    gap = Decimal(1)
-    if ytd["gross_pay"] and ytd["net_pay"] is not None:
-        calc = ytd["gross_pay"] - sum((ytd[k] or Decimal(0)) for k in DEDUCTIONS)
-        gap = abs(calc - ytd["net_pay"]) / ytd["gross_pay"]
-    return gap, problems
+    rest_y, rest_c = _unitemized(ytd), _unitemized(cur)
+    if rest_y is not None:
+        share_y = rest_y / ytd["gross_pay"]
+        if share_y < Decimal("-0.005"):
+            problems.append(f"year-to-date deductions add up to more than gross minus net "
+                            f"(by {_m(-rest_y)}); something was counted twice")
+        elif share_y > Decimal("0.30"):
+            problems.append(f"{share_y:.0%} of year-to-date gross is unaccounted for between deductions and net")
+        if rest_c is not None and cur["gross_pay"]:
+            share_c = rest_c / cur["gross_pay"]
+            if abs(share_c - share_y) > Decimal("0.10"):
+                problems.append(f"this period's and year-to-date deductions don't match in proportion "
+                                f"({share_c:.0%} vs {share_y:.0%} of gross left over)")
+    return problems
 
 
 async def _extract_paystub(text: str | None, images: list[str] | None) -> dict:
-    """Read the stub; if the year-to-date figures don't add up, re-read once with the discrepancy."""
+    """Read the stub; if it looks misread, re-read once with what was wrong."""
     first = await _extract(PAYSTUB_PROMPT, text, images)
-    gap, problems = _stub_problems(first)
-    if gap <= Decimal("0.01") and not problems:
+    problems = _stub_problems(first)
+    if not problems:
         return first
-    cur, ytd = _stub_values(first)
-    hint = "; ".join(problems) or (f"year-to-date gross {_m(ytd['gross_pay'])} minus the deductions you listed "
-                                   f"does not equal year-to-date net pay {_m(ytd['net_pay'])}")
-    retry_prompt = (PAYSTUB_PROMPT + "\n\nA previous reading of this stub was inconsistent: " + hint +
-                    ". Re-read every line carefully, keep the current and year-to-date columns apart, and make "
-                    "sure each deduction is counted once.")
+    retry_prompt = (PAYSTUB_PROMPT + "\n\nA previous reading of this stub was inconsistent: " + "; ".join(problems) +
+                    ". Re-read every line, keep the current and year-to-date columns apart, and use individual "
+                    "lines rather than subtotals.")
     second = await _extract(retry_prompt, text, images)
-    gap2, problems2 = _stub_problems(second)
-    return second if (len(problems2), gap2) < (len(problems), gap) else first
+    return second if len(_stub_problems(second)) < len(problems) else first
 
 
 async def _household_user(db: AsyncSession, hh: uuid.UUID, owner_id: uuid.UUID | None, name: str | None) -> User:
@@ -270,30 +289,22 @@ async def _household_user(db: AsyncSession, hh: uuid.UUID, owner_id: uuid.UUID |
 
 
 async def _paystub(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: dict) -> dict:
+    problems = _stub_problems(data)
+    if problems:
+        raise IntakeError("The figures read from this stub don't add up (" + "; ".join(problems) +
+                          "). Nothing was proposed; enter them by hand or re-run intake.")
     cur, ytd = _stub_values(data)
-    gap, problems = _stub_problems(data)
-    if problems or gap > Decimal("0.02"):
-        why = "; ".join(problems) or f"year-to-date figures are off by {gap:.1%} of gross"
-        raise IntakeError(f"The figures read from this stub don't add up ({why}). Nothing was proposed; "
-                          "enter them by hand or re-run intake.")
     pay_date = _date(data.get("pay_date")) or _date(data.get("period_end"))
     if not pay_date:
         raise IntakeError("Couldn't read the pay date")
-    if not ytd["gross_pay"]:
-        raise IntakeError("Couldn't read year-to-date gross pay")
     checks: list[dict] = []
 
-    # Does the stub add up? gross - deductions = net (this period, and year to date when shown)
-    for label, vals, tol in (("this period", cur, Decimal("1.00")), ("year to date", ytd, Decimal("5.00"))):
-        if vals["gross_pay"] is not None and vals["net_pay"] is not None:
-            calc = vals["gross_pay"] - sum((vals[k] or Decimal(0)) for k in DEDUCTIONS)
-            diff = abs(calc - vals["net_pay"])
-            checks.append(_check(f"net_{label}", diff <= tol,
-                                 f"Gross minus deductions {'matches' if diff <= tol else 'is off from'} net pay "
-                                 f"{label} ({_m(calc)} vs {_m(vals['net_pay'])})"))
-    bad = [k for k in PAYSTUB_LINES if cur[k] is not None and ytd[k] is not None and ytd[k] < cur[k]]
-    if bad:
-        checks.append(_check("ytd", False, f"Year-to-date is less than this period for: {', '.join(bad)}"))
+    rest_c, rest_y = _unitemized(cur), _unitemized(ytd)
+    if rest_y is not None and rest_y > Decimal("1.00"):
+        checks.append(_check("unitemized", True,
+                             f"Other deductions not read line by line (ESPP, after-tax items, dues…): "
+                             f"{_m(rest_c)} this period, {_m(rest_y)} year to date. Gross minus these and the "
+                             f"listed deductions equals net pay."))
 
     freq = _frequency(data, checks)
     remaining = _remaining_paydays(pay_date, freq)
@@ -302,16 +313,27 @@ async def _paystub(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", dat
     def year(k: str) -> Decimal:
         return (ytd[k] or Decimal(0)) + (cur[k] or Decimal(0)) * remaining
 
-    full = {k: year(k) for k in TO_SALARY if ytd[k] is not None}
-    pretax = sum(year(k) for k in ("hsa", "health_insurance", "fsa", "other_pretax_deductions"))
-    if "federal_taxable_wages" not in full and "gross_pay" in full:
-        full["federal_taxable_wages"] = full["gross_pay"] - pretax - full.get("traditional_401k", Decimal(0))
+    full = {k: year(k) for k in TO_SALARY if ytd[k] is not None and k not in WAGE_LINES}
+    scale = full["gross_pay"] / ytd["gross_pay"]
+    cafeteria = sum(year(k) for k in PRETAX_CAFETERIA)
+
+    # Taxable wages grow with gross pay; scaling the year-to-date figure keeps one misread
+    # this-period number from skewing the year.
+    if ytd["federal_taxable_wages"]:
+        full["federal_taxable_wages"] = (ytd["federal_taxable_wages"] * scale).quantize(CENT)
+    else:
+        full["federal_taxable_wages"] = full["gross_pay"] - cafeteria - full.get("traditional_401k", Decimal(0))
         checks.append(_check("federal_wages", True, "Federal taxable wages weren't on the stub; worked out as gross "
-                                                    "minus pre-tax 401(k), health, HSA, FSA and other pre-tax deductions."))
-    if "medicare_wages" not in full and "gross_pay" in full:
-        full["medicare_wages"] = full["gross_pay"] - pretax
-        checks.append(_check("medicare_wages", True, "Medicare wages weren't on the stub; worked out as gross "
-                                                     "minus pre-tax health, HSA, FSA and other pre-tax deductions."))
+                                                    "minus pre-tax 401(k), health, HSA and FSA."))
+    medicare_floor = full["federal_taxable_wages"] + full.get("traditional_401k", Decimal(0)) - Decimal("1.00")
+    if ytd["medicare_wages"] and ytd["medicare_wages"] * scale >= medicare_floor:
+        full["medicare_wages"] = (ytd["medicare_wages"] * scale).quantize(CENT)
+    else:
+        full["medicare_wages"] = full["gross_pay"] - cafeteria
+        checks.append(_check("medicare_wages", True,
+                             "Medicare wages " + ("looked wrong on the reading (lower than federal wages plus 401(k))"
+                                                  if ytd["medicare_wages"] else "weren't on the stub") +
+                             "; worked out as gross minus pre-tax health, HSA and FSA."))
 
     user = await _household_user(db, hh, getattr(doc.row, "owner_user_id", None), data.get("employee_name"))
     values = {TO_SALARY[k]: str(v) for k, v in full.items()}
