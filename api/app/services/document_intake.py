@@ -93,9 +93,25 @@ def _check(name: str, ok: bool, message: str) -> dict:
     return {"check": name, "ok": ok, "message": message}
 
 
+def _layout_text(path: str) -> str | None:
+    """PDF text with the page layout kept, so table columns (current vs YTD) stay apart."""
+    import pdfplumber
+
+    try:
+        with pdfplumber.open(path) as pdf:
+            pages = [(pg.extract_text(layout=True) or "").rstrip() for pg in pdf.pages]
+    except Exception:  # noqa: BLE001 — fall back to the plain text
+        return None
+    text = "\n\n".join(pg for pg in pages if pg.strip())
+    return re.sub(r"[ \t]+\n", "\n", text) or None
+
+
 async def _read(doc: "document_qa._Doc") -> tuple[str | None, list[str] | None]:
     """The document's text, or page images for the vision model when it has no text layer."""
-    text = getattr(doc.row, "extracted_text", None)
+    text = None
+    if doc.row.content_type == "application/pdf":
+        text = await asyncio.to_thread(_layout_text, str(doc.path))
+    text = text or getattr(doc.row, "extracted_text", None)
     if not text and doc.row.content_type == "application/pdf":
         text = await asyncio.to_thread(extract_pdf_text, str(doc.path))
     if text:
@@ -134,17 +150,18 @@ async def _extract(system: str, text: str | None, images: list[str] | None) -> d
 PAYSTUB_LINES = (
     "gross_pay", "federal_taxable_wages", "medicare_wages", "federal_income_tax", "state_income_tax",
     "social_security_tax", "medicare_tax", "traditional_401k", "roth_401k", "hsa", "health_insurance",
-    "fsa", "group_term_life", "other_deductions", "net_pay",
+    "fsa", "group_term_life", "other_pretax_deductions", "other_posttax_deductions", "net_pay",
 )
 DEDUCTIONS = ("federal_income_tax", "state_income_tax", "social_security_tax", "medicare_tax",
-              "traditional_401k", "roth_401k", "hsa", "health_insurance", "fsa", "other_deductions")
+              "traditional_401k", "roth_401k", "hsa", "health_insurance", "fsa",
+              "other_pretax_deductions", "other_posttax_deductions")
 # paystub line -> salary_withholdings field
 TO_SALARY = {
     "gross_pay": "gross_wages", "federal_taxable_wages": "federal_wages", "medicare_wages": "medicare_wages",
     "federal_income_tax": "federal_income_tax", "state_income_tax": "state_income_tax",
     "social_security_tax": "social_security_tax", "medicare_tax": "medicare_tax",
     "traditional_401k": "traditional_401k", "roth_401k": "roth_401k", "hsa": "hsa",
-    "health_insurance": "health_insurance", "fsa": "fsa_section125", "group_term_life": "group_term_life",
+    "fsa": "fsa_section125", "group_term_life": "group_term_life",
 }
 
 PAYSTUB_PROMPT = """You read one US paystub and return its figures as JSON. Return only this object:
@@ -162,7 +179,10 @@ Meaning of the lines:
 - traditional_401k: pre-tax 401(k); roth_401k: Roth 401(k); hsa: HSA payroll deductions.
 - health_insurance: pre-tax medical + dental + vision premiums combined. fsa: FSA deductions.
 - group_term_life: imputed income for group-term life (an earning, not a deduction).
-- other_deductions: every other deduction not listed above, combined. net_pay: take-home pay.
+- other_pretax_deductions: every other deduction taken before tax (dependent care FSA, commuter, etc.), combined.
+- other_posttax_deductions: every other deduction taken after tax (ESPP, after-tax 401(k), union dues,
+  garnishments, charity, etc.), combined. net_pay: take-home pay.
+Read each number from the correct column: a pay period amount is small compared with its year-to-date total.
 "current" is this pay period, "ytd" is year to date. Use positive numbers without $ or commas.
 Use null when the stub doesn't show a value. Don't guess and don't calculate."""
 
@@ -193,6 +213,49 @@ def _frequency(data: dict, checks: list[dict]) -> str:
     return "biweekly"
 
 
+def _stub_values(data: dict) -> tuple[dict, dict]:
+    lines = data.get("lines") or {}
+    return ({k: _num((lines.get(k) or {}).get("current")) for k in PAYSTUB_LINES},
+            {k: _num((lines.get(k) or {}).get("ytd")) for k in PAYSTUB_LINES})
+
+
+def _stub_problems(data: dict) -> tuple[Decimal, list[str]]:
+    """How far year-to-date gross minus deductions is from net (share of gross), and blocking problems."""
+    cur, ytd = _stub_values(data)
+    problems = []
+    if not ytd["gross_pay"]:
+        problems.append("year-to-date gross pay is missing")
+    if cur["gross_pay"] is None:
+        problems.append("this period's gross pay is missing")
+    elif ytd["gross_pay"] and cur["gross_pay"] > ytd["gross_pay"]:
+        problems.append(f"this period's gross ({_m(cur['gross_pay'])}) is more than year to date "
+                        f"({_m(ytd['gross_pay'])})")
+    elif ytd["gross_pay"] and cur["gross_pay"] == ytd["gross_pay"] and (_date(data.get("pay_date")) or date.min).month > 1:
+        problems.append("this period's gross equals the year-to-date gross")
+    gap = Decimal(1)
+    if ytd["gross_pay"] and ytd["net_pay"] is not None:
+        calc = ytd["gross_pay"] - sum((ytd[k] or Decimal(0)) for k in DEDUCTIONS)
+        gap = abs(calc - ytd["net_pay"]) / ytd["gross_pay"]
+    return gap, problems
+
+
+async def _extract_paystub(text: str | None, images: list[str] | None) -> dict:
+    """Read the stub; if the year-to-date figures don't add up, re-read once with the discrepancy."""
+    first = await _extract(PAYSTUB_PROMPT, text, images)
+    gap, problems = _stub_problems(first)
+    if gap <= Decimal("0.01") and not problems:
+        return first
+    cur, ytd = _stub_values(first)
+    hint = "; ".join(problems) or (f"year-to-date gross {_m(ytd['gross_pay'])} minus the deductions you listed "
+                                   f"does not equal year-to-date net pay {_m(ytd['net_pay'])}")
+    retry_prompt = (PAYSTUB_PROMPT + "\n\nA previous reading of this stub was inconsistent: " + hint +
+                    ". Re-read every line carefully, keep the current and year-to-date columns apart, and make "
+                    "sure each deduction is counted once.")
+    second = await _extract(retry_prompt, text, images)
+    gap2, problems2 = _stub_problems(second)
+    return second if (len(problems2), gap2) < (len(problems), gap) else first
+
+
 async def _household_user(db: AsyncSession, hh: uuid.UUID, owner_id: uuid.UUID | None, name: str | None) -> User:
     users = (await db.execute(select(User).where(User.household_id == hh, User.is_active.is_(True)))).scalars().all()
     if owner_id:
@@ -207,9 +270,12 @@ async def _household_user(db: AsyncSession, hh: uuid.UUID, owner_id: uuid.UUID |
 
 
 async def _paystub(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: dict) -> dict:
-    lines = data.get("lines") or {}
-    cur = {k: _num((lines.get(k) or {}).get("current")) for k in PAYSTUB_LINES}
-    ytd = {k: _num((lines.get(k) or {}).get("ytd")) for k in PAYSTUB_LINES}
+    cur, ytd = _stub_values(data)
+    gap, problems = _stub_problems(data)
+    if problems or gap > Decimal("0.02"):
+        why = "; ".join(problems) or f"year-to-date figures are off by {gap:.1%} of gross"
+        raise IntakeError(f"The figures read from this stub don't add up ({why}). Nothing was proposed; "
+                          "enter them by hand or re-run intake.")
     pay_date = _date(data.get("pay_date")) or _date(data.get("period_end"))
     if not pay_date:
         raise IntakeError("Couldn't read the pay date")
@@ -233,16 +299,19 @@ async def _paystub(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", dat
     remaining = _remaining_paydays(pay_date, freq)
 
     # Full-year figures: year to date plus this paycheck repeated for each payday left in the year
-    full = {k: ytd[k] + (cur[k] or Decimal(0)) * remaining for k in TO_SALARY if ytd[k] is not None}
-    pretax = sum(full.get(k, Decimal(0)) for k in ("hsa", "health_insurance", "fsa"))
+    def year(k: str) -> Decimal:
+        return (ytd[k] or Decimal(0)) + (cur[k] or Decimal(0)) * remaining
+
+    full = {k: year(k) for k in TO_SALARY if ytd[k] is not None}
+    pretax = sum(year(k) for k in ("hsa", "health_insurance", "fsa", "other_pretax_deductions"))
     if "federal_taxable_wages" not in full and "gross_pay" in full:
         full["federal_taxable_wages"] = full["gross_pay"] - pretax - full.get("traditional_401k", Decimal(0))
         checks.append(_check("federal_wages", True, "Federal taxable wages weren't on the stub; worked out as gross "
-                                                    "minus pre-tax 401(k), health, HSA and FSA."))
+                                                    "minus pre-tax 401(k), health, HSA, FSA and other pre-tax deductions."))
     if "medicare_wages" not in full and "gross_pay" in full:
         full["medicare_wages"] = full["gross_pay"] - pretax
         checks.append(_check("medicare_wages", True, "Medicare wages weren't on the stub; worked out as gross "
-                                                     "minus pre-tax health, HSA and FSA."))
+                                                     "minus pre-tax health, HSA, FSA and other pre-tax deductions."))
 
     user = await _household_user(db, hh, getattr(doc.row, "owner_user_id", None), data.get("employee_name"))
     values = {TO_SALARY[k]: str(v) for k, v in full.items()}
@@ -257,7 +326,9 @@ async def _paystub(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", dat
     }
     how = ("Full-year figures = year to date on this stub" +
            (f" plus this paycheck × {remaining} more {freq} payday(s) left in {pay_date.year}." if remaining
-            else f" (this is the last payday of {pay_date.year})."))
+            else f" (this is the last payday of {pay_date.year}).") +
+           " Health insurance (W-2 box 12DD) is left as it is: the W-2 figure includes the employer's share,"
+           " which a paystub doesn't show.")
     return {
         "items": [item], "skipped": [], "checks": checks,
         "title": f"Paystub {pay_date}: {user.full_name}'s {pay_date.year} salary figures",
@@ -443,7 +514,11 @@ async def _owner_statement(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._D
 
 # ─── Running an intake ───────────────────────────────────────────────────────
 
-PROMPTS = {"paystub": PAYSTUB_PROMPT, "owner_statement": STATEMENT_PROMPT}
+async def _extract_statement(text: str | None, images: list[str] | None) -> dict:
+    return await _extract(STATEMENT_PROMPT, text, images)
+
+
+EXTRACTORS = {"paystub": _extract_paystub, "owner_statement": _extract_statement}
 BUILDERS = {"paystub": _paystub, "owner_statement": _owner_statement}
 
 
@@ -485,7 +560,7 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
             raise IntakeError("File not found on disk")
 
         text, images = await _read(doc)
-        data = await _extract(PROMPTS[dtype], text, images)
+        data = await EXTRACTORS[dtype](text, images)
         built = await BUILDERS[dtype](db, hh, doc, data)
         await _set(db, row, detected_type=dtype, extracted=data)
 
