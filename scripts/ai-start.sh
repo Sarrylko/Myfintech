@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# LEGACY: see the note at the top of docker-compose.ai.yml (Hybrid AI runs from docker-compose.yml).
 # Start the MyFintech AI stack (Qdrant + Ollama + RAG API + OpenWebUI)
 #
 # First run: models will be pulled from Ollama registry (~4-6 GB for qwen2.5:7b-instruct)

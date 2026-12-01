@@ -1,3 +1,8 @@
+# LEGACY — superseded by Hybrid AI (Dec 2026). Don't start this on the server.
+# qdrant, ingest-worker, rag-api and a CPU embedding model now run from the main
+# docker-compose.yml on the home server; the chat/vision model is the native Ollama
+# app on the GPU PC (LOCAL_LLM_URL). Kept only as a reference for an all-in-one PC setup.
+#
 # MyFintech AI Stack
 #
 # All services are under the "ai" profile — nothing starts unless you explicitly opt in.
