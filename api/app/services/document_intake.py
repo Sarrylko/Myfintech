@@ -33,6 +33,7 @@ from app.models.user import User
 from app.services import document_qa, local_llm
 from app.services.pdf_extractor import extract_pdf_text
 from app.services.proposals import ACTION_TYPES, ProposalError, parse_payload
+from app.services.tax_tables import table_for
 from app.worker import celery_app
 
 log = logging.getLogger(__name__)
@@ -319,12 +320,17 @@ async def _paystub(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", dat
 
     # Taxable wages grow with gross pay; scaling the year-to-date figure keeps one misread
     # this-period number from skewing the year.
-    if ytd["federal_taxable_wages"]:
+    fed_ceiling = ytd["gross_pay"] - (ytd["traditional_401k"] or Decimal(0)) + Decimal("1.00")
+    if ytd["federal_taxable_wages"] and ytd["federal_taxable_wages"] <= fed_ceiling:
         full["federal_taxable_wages"] = (ytd["federal_taxable_wages"] * scale).quantize(CENT)
     else:
         full["federal_taxable_wages"] = full["gross_pay"] - cafeteria - full.get("traditional_401k", Decimal(0))
-        checks.append(_check("federal_wages", True, "Federal taxable wages weren't on the stub; worked out as gross "
-                                                    "minus pre-tax 401(k), health, HSA and FSA."))
+        checks.append(_check("federal_wages", True,
+                             "Federal taxable wages " + ("looked wrong on the reading (not lower than gross minus "
+                                                         "401(k))" if ytd["federal_taxable_wages"] else
+                                                         "weren't on the stub") +
+                             "; worked out as gross minus pre-tax 401(k), health, HSA and FSA. Other pre-tax "
+                             "deductions on the stub would lower it further."))
     medicare_floor = full["federal_taxable_wages"] + full.get("traditional_401k", Decimal(0)) - Decimal("1.00")
     if ytd["medicare_wages"] and ytd["medicare_wages"] * scale >= medicare_floor:
         full["medicare_wages"] = (ytd["medicare_wages"] * scale).quantize(CENT)
@@ -334,6 +340,12 @@ async def _paystub(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", dat
                              "Medicare wages " + ("looked wrong on the reading (lower than federal wages plus 401(k))"
                                                   if ytd["medicare_wages"] else "weren't on the stub") +
                              "; worked out as gross minus pre-tax health, HSA and FSA."))
+
+    ss_max = (Decimal(str(table_for(pay_date.year).ss_wage_base)) * Decimal("0.062")).quantize(CENT)
+    if full.get("social_security_tax", Decimal(0)) > ss_max:
+        full["social_security_tax"] = ss_max
+        checks.append(_check("ss_cap", True, f"Social Security tax capped at {_m(ss_max)}, the {pay_date.year} "
+                                             "maximum for one employer."))
 
     user = await _household_user(db, hh, getattr(doc.row, "owner_user_id", None), data.get("employee_name"))
     values = {TO_SALARY[k]: str(v) for k, v in full.items()}
@@ -352,7 +364,7 @@ async def _paystub(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", dat
            " Health insurance (W-2 box 12DD) is left as it is: the W-2 figure includes the employer's share,"
            " which a paystub doesn't show.")
     return {
-        "items": [item], "skipped": [], "checks": checks,
+        "items": [item], "skipped": [], "checks": checks, "document_extra": {"date": pay_date.isoformat()},
         "title": f"Paystub {pay_date}: {user.full_name}'s {pay_date.year} salary figures",
         "rationale": f"Read from {doc.row.filename} by the local model. {how}",
         "summary": f"Paystub {pay_date} for {user.full_name} ({freq}, {remaining} payday(s) left)",
@@ -561,6 +573,28 @@ async def _set(db: AsyncSession, row: DocumentIntake, **fields) -> None:
     await db.commit()
 
 
+async def _supersede_paystubs(db: AsyncSession, hh: uuid.UUID, built: dict) -> str | None:
+    """Reject older pending paystub proposals for the same person and year. Returns the date of a
+    newer pending one instead, if there is one (then this stub shouldn't be proposed)."""
+    target = built["items"][0]["payload"]
+    mine = built["document_extra"]["date"]
+    pending = (await db.execute(select(AgentProposal).where(
+        AgentProposal.household_id == hh, AgentProposal.status == "pending", AgentProposal.source == SOURCE,
+        AgentProposal.action_type == "document.intake"))).scalars().all()
+    for p in pending:
+        items = (p.payload or {}).get("items") or []
+        theirs = ((p.payload or {}).get("document") or {}).get("date")
+        if not (items and items[0].get("action_type") == "salary.withholding.upsert" and theirs
+                and items[0]["payload"].get("user_id") == target["user_id"]
+                and items[0]["payload"].get("year") == target["year"]):
+            continue
+        if theirs > mine:
+            return theirs
+        p.status, p.error = "rejected", f"Replaced by the paystub dated {mine}"
+        p.decided_at = datetime.now(timezone.utc)
+    return None
+
+
 async def _reset(db: AsyncSession, row: DocumentIntake) -> None:
     """Roll back a failed attempt and reload the intake row (async sessions can't lazy-load)."""
     await db.rollback()
@@ -590,7 +624,15 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
             await _set(db, row, status="no_changes", summary=built["summary"] + " — nothing new to add")
             return row
 
-        payload = {"document": {"kind": row.doc_kind, "id": str(row.doc_id), "filename": doc.row.filename},
+        if dtype == "paystub":
+            newer = await _supersede_paystubs(db, hh, built)
+            if newer:
+                await _set(db, row, status="no_changes",
+                           summary=built["summary"] + f" — a newer paystub ({newer}) is already waiting for approval")
+                return row
+
+        payload = {"document": {"kind": row.doc_kind, "id": str(row.doc_id), "filename": doc.row.filename,
+                                **built.get("document_extra", {})},
                    "items": built["items"], "skipped": built["skipped"], "checks": built["checks"]}
         parsed = parse_payload("document.intake", payload)
         preview = await ACTION_TYPES["document.intake"].preview(db, hh, parsed)
