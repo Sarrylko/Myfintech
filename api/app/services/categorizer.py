@@ -148,7 +148,8 @@ async def _candidates(db: AsyncSession, hh: uuid.UUID, since: date,
     for payload in (await db.execute(select(AgentProposal.payload).where(
             AgentProposal.household_id == hh, AgentProposal.source == SOURCE,
             AgentProposal.status.in_(("pending", "applied", "rejected", "reverted"))))).scalars().all():
-        for item in (payload or {}).get("items", []):
+        seen.update((payload or {}).get("transaction_ids", []))   # a single transaction.categorize
+        for item in (payload or {}).get("items", []):              # a merchant.categorize bundle
             seen.update(item.get("payload", {}).get("transaction_ids", []))
     rows = (await db.execute(
         select(Transaction, Account).outerjoin(Account, Account.id == Transaction.account_id)
