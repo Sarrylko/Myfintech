@@ -134,15 +134,19 @@ async def _read(doc: "document_qa._Doc") -> tuple[str | None, list[str] | None]:
 
 # Household facts for the document being read, set for the length of one intake run (`use_facts`)
 PROMPT_FACTS: ContextVar[str] = ContextVar("intake_prompt_facts", default="")
-FACT_TOPICS = {"paystub": ("income", "tax"), "w2": ("income", "tax"), "1099": ("tax", "income"),
-               "owner_statement": ("rentals",), "lease": ("rentals",), "new_lease": ("rentals",),
+# Tax forms and paystubs get no facts: they must be read exactly as printed, and the golden set showed
+# facts in the prompt made the model add a box-12 code that isn't on a W-2. The facts still apply
+# afterwards, when deciding what to do with the figures.
+FACT_TOPICS = {"owner_statement": ("rentals",), "lease": ("rentals",), "new_lease": ("rentals",),
                "insurance": ("insurance",)}
 
 
 async def use_facts(db: AsyncSession, hh: uuid.UUID, dtype: str):
     """Put the household facts for this document type into the extraction prompts. Returns a token
     for PROMPT_FACTS.reset()."""
-    rows = await facts.relevant(db, hh, agent=SOURCE, topics=FACT_TOPICS.get(dtype, ()))
+    if dtype not in FACT_TOPICS:
+        return PROMPT_FACTS.set("")
+    rows = await facts.relevant(db, hh, agent=SOURCE, topics=FACT_TOPICS[dtype])
     return PROMPT_FACTS.set(facts.for_prompt(rows, await facts.addresses(db, hh)))
 
 

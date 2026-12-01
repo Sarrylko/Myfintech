@@ -115,3 +115,17 @@ async def test_intake_extraction_gets_the_facts_for_its_document_type(db, make, 
     # Outside an intake run nothing is added
     await di._extract("Read the statement.", "Rent 1,000.00", None)
     assert prompts["messages"][-1][0]["content"] == "Read the statement."
+
+
+async def test_tax_forms_are_read_without_facts(db, make, prompts):
+    """Facts in the prompt made the model invent a W-2 box-12 code (golden set, 2026-12-01)."""
+    hh = await make.household()
+    await _fact(db, hh, "Warehouse club deposits are salary.", topic="income")
+    await _fact(db, hh, "General rule.", topic="general")
+    for dtype in ("w2", "1099", "paystub"):
+        token = await di.use_facts(db, hh.id, dtype)
+        try:
+            await di._extract("Read the form.", "Box 1 100.00", None)
+        finally:
+            di.PROMPT_FACTS.reset(token)
+        assert prompts["messages"][-1][0]["content"] == "Read the form."
