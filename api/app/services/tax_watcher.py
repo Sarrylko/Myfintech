@@ -85,7 +85,7 @@ def _due_dates(tax_year: int) -> list[date]:
 
 
 def _balance_text(v: float) -> str:
-    return f"refund {_money(-v)}" if v < 0 else f"owe {_money(v)}"
+    return f"get a refund of ${-v:,.0f}" if v < 0 else f"owe ${v:,.0f}"
 
 
 async def _projection(db: AsyncSession, hh: uuid.UUID, year: int) -> dict:
@@ -106,7 +106,7 @@ def _move_items(year: int, ref: TaxSnapshot, fig: dict, today: date) -> list[dic
     delta = after - before
     items = [{
         "key": f"moved:{year}:{today}", "kind": "moved",
-        "label": f"{year}: you'd now {_balance_text(after)} (was {_balance_text(before)} on {ref.taken_on})",
+        "label": f"{year}: you'd now {_balance_text(after)} (on {ref.taken_on}: {_balance_text(before)})",
         "before": _money(before), "after": _money(after), "difference": _signed(delta),
         "note": ("Positive means more owed. " if delta > 0 else "Negative means a bigger refund or less owed. ") +
                 f"Total tax {_signed(fig['tax']['total'] - ref.figures['tax']['total'])}, payments "
