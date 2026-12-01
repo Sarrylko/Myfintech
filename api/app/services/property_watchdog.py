@@ -124,7 +124,8 @@ def _vacancies(by_unit, today: date) -> list[dict]:
         lost = Decimal(last.monthly_rent) * 12 / 365 * days
         nxt = min(future, key=lambda x: x.lease_start) if future else None
         items.append({"key": f"vacancy:{unit.id}:{ended}", "kind": "vacancy", "property": prop.address,
-                      "label": f"{unit.unit_label} vacant since {ended} ({days} days)",
+                      "label": f"{'Unit ' if unit.unit_label[:1].isdigit() else ''}{unit.unit_label} vacant since {ended} "
+                               f"({days} days)",
                       "amount": _m(lost), "when": ended.isoformat(),
                       "note": (f"About {_m(lost)} of rent lost so far at the last rent of {_m(last.monthly_rent)}/mo. " +
                                (f"Next lease starts {nxt.lease_start}." if nxt else
