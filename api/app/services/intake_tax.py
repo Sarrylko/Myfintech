@@ -8,6 +8,7 @@ The local model reads the form (Hybrid AI). W-2 readings are checked with the pa
 formulas, so a misread form is refused instead of proposed.
 """
 
+import asyncio
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -20,6 +21,7 @@ from app.models.investment import InvestmentTransaction
 from app.models.salary_withholdings import SalaryWithholding
 from app.services import document_qa
 from app.services.dividends import _income as dividend_cash
+from app.services.pdf_extractor import extract_pdf_text
 from app.services.document_intake import (
     BUILDERS, CENT, EXTRACTORS, SUPPORTED, IntakeError, _check, _extract, _household_user, _m, _num, _words,
 )
@@ -81,14 +83,32 @@ def _w2_problems(data: dict, year: int | None) -> list[str]:
     return problems
 
 
-async def _extract_w2(text: str | None, images: list[str] | None) -> dict:
-    first = await _extract(W2_PROMPT, text, images)
-    problems = _w2_problems(first, first.get("tax_year"))
-    if not problems:
-        return first
-    second = await _extract(W2_PROMPT + "\n\nA previous reading was inconsistent: " + "; ".join(problems) +
-                            ". Read one copy of the form only and check each box again.", text, images)
-    return second if len(_w2_problems(second, second.get("tax_year"))) < len(problems) else first
+async def _extract_w2(text: str | None, images: list[str] | None, doc=None) -> dict:
+    """W-2s are grid forms: plain text reads them best, layout text sometimes scrambles the boxes,
+    and the page image is the fallback. Keep the first reading whose payroll taxes check out."""
+    candidates: list[tuple[str | None, list[str] | None]] = []
+    plain = getattr(doc.row, "extracted_text", None) if doc else None
+    if not plain and doc is not None and doc.row.content_type == "application/pdf":
+        plain = await asyncio.to_thread(extract_pdf_text, str(doc.path))
+    if plain:
+        candidates.append((plain[: document_qa.MAX_TEXT_CHARS], None))
+    if text and text != plain:
+        candidates.append((text, None))
+    if doc is not None and doc.row.content_type == "application/pdf":
+        candidates.append((None, None))          # page images, rendered only if needed
+    elif images:
+        candidates.append((None, images))
+    best, best_n = None, 99
+    for cand_text, cand_images in candidates:
+        if cand_text is None and cand_images is None:
+            cand_images = (await asyncio.to_thread(document_qa._page_images, doc.path))[0][:2]
+        data = await _extract(W2_PROMPT, cand_text, cand_images)
+        n = len(_w2_problems(data, data.get("tax_year")))
+        if n == 0:
+            return data
+        if n < best_n:
+            best, best_n = data, n
+    return best
 
 
 async def _w2(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: dict) -> dict:
@@ -112,20 +132,30 @@ async def _w2(db: AsyncSession, hh: uuid.UUID, doc: "document_qa._Doc", data: di
         "social_security_tax": v["box4_ss_tax"] or ZERO,
         "state_income_tax": sum((_num(s.get("tax")) or ZERO) for s in data.get("states") or []),
     }
-    # Box 12: a code that isn't on the W-2 means zero for the year
-    for field in BOX12.values():
-        values[field] = ZERO
-    other_codes = []
+    # Box 12: only codes actually read are written; a code the reading missed leaves the app's value alone
+    deferrals = ZERO
+    seen, other_codes = [], []
     for row in data.get("box12") or []:
         code, amount = str(row.get("code") or "").strip().upper(), _num(row.get("amount"))
         if amount is None:
             continue
+        seen.append(code)
         if code in BOX12:
-            values[BOX12[code]] += amount
+            values[BOX12[code]] = values.get(BOX12[code], ZERO) + amount
         else:
             other_codes.append(f"{code} {_m(amount)}")
-    if other_codes:
-        checks.append(_check("box12_other", True, "Box 12 codes not tracked in the app: " + ", ".join(other_codes)))
+        if code in ("D", "E", "F", "G", "H", "S"):
+            deferrals += amount
+    missing = [c for c in BOX12 if c not in seen]
+    checks.append(_check("box12", True, "Box 12 codes read: " + (", ".join(seen) or "none") +
+                         (f". Not on the form (left as they are in the app): {', '.join(missing)}" if missing else "") +
+                         (f". Not tracked in the app: {', '.join(other_codes)}" if other_codes else "")))
+    # Box 1 can't be checked against a tax formula, but box 5 − box 1 should be the 401(k)-type deferrals
+    gap = v["box5_medicare_wages"] - v["box1_wages"]
+    ok = abs(gap - deferrals) <= max(Decimal("100"), v["box5_medicare_wages"] * Decimal("0.01"))
+    checks.append(_check("box1", ok, f"Box 5 minus box 1 ({_m(gap)}) {'matches' if ok else 'does not match'} the "
+                                     f"401(k)-type deferrals in box 12 ({_m(deferrals)})" +
+                                     ("" if ok else "; check box 1 before approving")))
     fsa = sum((_num(r.get("amount")) or ZERO) for r in data.get("box14") or []
               if any(w in str(r.get("label") or "").lower() for w in FSA_WORDS))
     if fsa:
@@ -343,6 +373,6 @@ SUPPORTED[("financial", "w2")] = "w2"
 for _cat in ("1099_int", "1099_div", "1099_b", "1099_r"):
     SUPPORTED[("financial", _cat)] = "1099"
 EXTRACTORS["w2"] = _extract_w2
-EXTRACTORS["1099"] = lambda text, images: _extract(FORM_1099_PROMPT, text, images)
+EXTRACTORS["1099"] = lambda text, images, doc=None: _extract(FORM_1099_PROMPT, text, images)
 BUILDERS["w2"] = _w2
 BUILDERS["1099"] = _1099

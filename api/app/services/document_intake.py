@@ -263,7 +263,7 @@ def _stub_problems(data: dict) -> list[str]:
     return problems
 
 
-async def _extract_paystub(text: str | None, images: list[str] | None) -> dict:
+async def _extract_paystub(text: str | None, images: list[str] | None, doc=None) -> dict:
     """Read the stub; if it looks misread, re-read once with what was wrong."""
     first = await _extract(PAYSTUB_PROMPT, text, images)
     problems = _stub_problems(first)
@@ -571,7 +571,7 @@ def _skip_breakdown(new: int, skipped: list[dict]) -> str:
 
 # ─── Running an intake ───────────────────────────────────────────────────────
 
-async def _extract_statement(text: str | None, images: list[str] | None) -> dict:
+async def _extract_statement(text: str | None, images: list[str] | None, doc=None) -> dict:
     return await _extract(STATEMENT_PROMPT, text, images)
 
 
@@ -644,7 +644,7 @@ async def run(db: AsyncSession, intake_id: uuid.UUID) -> DocumentIntake:
             raise IntakeError("File not found on disk")
 
         text, images = await _read(doc)
-        data = await EXTRACTORS[dtype](text, images)
+        data = await EXTRACTORS[dtype](text, images, doc)
         built = await BUILDERS[dtype](db, hh, doc, data)
         await _set(db, row, detected_type=dtype, extracted=data)
 
