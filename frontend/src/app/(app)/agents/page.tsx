@@ -16,6 +16,7 @@ import {
   createAgentKey,
   getAiStatus,
   runReconciliation,
+  runCategorizer,
   listAgentActions,
   listAgentKeys,
   listAgentProposals,
@@ -45,6 +46,8 @@ const ACTION_LABEL: Record<string, string> = {
   "lease.create": "New lease",
   "insurance.policy.update": "Update insurance policy",
   "reconciliation.report": "Reconciliation",
+  "merchant.categorize": "Categorize merchant",
+  "rule.create": "New rule",
 };
 
 type Finding = { label: string; document_value: string | null; app_value: string | null; difference: string | null; note: string | null };
@@ -222,7 +225,7 @@ function PreviewDetails({ p }: { p: AgentProposal }) {
     ? (preview.transactions as { id: string; date: string; name: string; amount: string; current_category: string | null }[])
     : null;
   const changes = Array.isArray(preview.changes) ? (preview.changes as Change[]) : null;
-  const isIntake = p.action_type === "document.intake";
+  const isIntake = p.action_type === "document.intake" || p.action_type === "merchant.categorize";
   const isCheck = p.action_type === "document.crosscheck";
   const isRecon = p.action_type === "reconciliation.report";
 
@@ -358,6 +361,7 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
   const [error, setError] = useState<string | null>(null);
   const [reconBusy, setReconBusy] = useState(false);
   const [reconMsg, setReconMsg] = useState<string | null>(null);
+  const [catBusy, setCatBusy] = useState(false);
 
   const load = useCallback(() => {
     setError(null);
@@ -391,17 +395,38 @@ function ApprovalsTab({ onCount }: { onCount: (n: number) => void }) {
     }
   }
 
+  async function categorize() {
+    setCatBusy(true);
+    setReconMsg(null);
+    try {
+      const r = await runCategorizer();
+      setReconMsg(
+        `Categorizer started for transactions since ${r.since}. Suggestions appear here over the next few ` +
+          "minutes (it needs the local AI on the GPU PC).",
+      );
+    } catch (e) {
+      setReconMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCatBusy(false);
+    }
+  }
+
   const filters: (AgentProposalStatus | "all")[] = ["pending", "applied", "rejected", "failed", "reverted", "all"];
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <p className="text-xs text-content-muted">
-          Reconciliation runs on the 20th and after each owner statement.
+          Reconciliation runs on the 20th and after each owner statement; the categorizer runs daily.
           {reconMsg && <span className="block text-content-secondary">{reconMsg}</span>}
         </p>
-        <Button size="sm" variant="secondary" loading={reconBusy} onClick={reconcile}>
-          Run reconciliation
-        </Button>
+        <span className="flex gap-2">
+          <Button size="sm" variant="secondary" loading={catBusy} onClick={categorize}>
+            Run categorizer
+          </Button>
+          <Button size="sm" variant="secondary" loading={reconBusy} onClick={reconcile}>
+            Run reconciliation
+          </Button>
+        </span>
       </div>
       <div className="flex flex-wrap gap-2 mb-4">
         {filters.map((f) => (

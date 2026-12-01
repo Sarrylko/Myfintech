@@ -18,12 +18,14 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Awaitable, Callable, Literal
 
-from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Category, Transaction
 from app.models.insurance import InsurancePolicy
+from app.models.rule import CategorizationRule
+from app.services.taxonomy import is_uncategorized, label_for
 from app.models.property import Property
 from app.models.property_details import MaintenanceExpense
 from app.models.rental import Lease, Payment, Tenant, Unit
@@ -54,7 +56,15 @@ SALARY_FIELDS = (
 
 class CategorizeTransactions(BaseModel):
     transaction_ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
-    category_id: uuid.UUID
+    category_id: uuid.UUID | None = Field(default=None, description="A custom category; or give category_label")
+    category_label: str | None = Field(default=None, max_length=255,
+                                       description="A category label such as 'Housing > Property Tax'")
+
+    @model_validator(mode="after")
+    def _one_category(self):
+        if (self.category_id is None) == (self.category_label is None):
+            raise ValueError("give exactly one of category_id or category_label")
+        return self
 
 
 class AddPropertyExpense(BaseModel):
@@ -132,6 +142,10 @@ async def _transaction_ok(db: AsyncSession, hh: uuid.UUID, txn_id: uuid.UUID | N
 
 
 # ─── transaction.categorize ──────────────────────────────────────────────────
+# Reports, budgets and the tax projection read the category *label* (Transaction.plaid_category,
+# e.g. "Housing > Property Tax"), so that is what this sets. A custom category (category_id) is
+# recorded too and its label written. The transactions are marked manual so rules and bank
+# syncs don't overwrite the choice.
 
 async def _categorize_rows(db: AsyncSession, hh: uuid.UUID, p: CategorizeTransactions):
     rows = (await db.execute(
@@ -143,25 +157,34 @@ async def _categorize_rows(db: AsyncSession, hh: uuid.UUID, p: CategorizeTransac
     return rows
 
 
-async def _categorize_preview(db: AsyncSession, hh: uuid.UUID, p: CategorizeTransactions) -> dict:
+async def _categorize_label(db: AsyncSession, hh: uuid.UUID, p: CategorizeTransactions) -> str:
+    if p.category_label:
+        return p.category_label
     cat = (await db.execute(
         select(Category).where(Category.id == p.category_id, Category.household_id == hh)
     )).scalar_one_or_none()
     if cat is None:
         raise ProposalError(f"Category {p.category_id} not found in this household")
+    parent = None
+    if cat.parent_id:
+        parent = (await db.execute(select(Category.name).where(Category.id == cat.parent_id))).scalar_one_or_none()
+    return label_for(cat.name, parent)
+
+
+async def _categorize_preview(db: AsyncSession, hh: uuid.UUID, p: CategorizeTransactions) -> dict:
+    label = await _categorize_label(db, hh, p)
     rows = await _categorize_rows(db, hh, p)
-    names = {c.id: c.name for c in (await db.execute(
-        select(Category).where(Category.id.in_({t.custom_category_id for t in rows if t.custom_category_id}))
-    )).scalars().all()}
     warnings = []
     if any(t.has_splits for t in rows):
         warnings.append("Some transactions are split; their split lines keep their own categories.")
+    if any(t.is_manual_category for t in rows):
+        warnings.append("Some of these were categorized by hand; approving replaces that choice.")
     return {
-        "summary": f"Set {len(rows)} transaction(s) to '{cat.name}'",
-        "new_category": cat.name,
+        "summary": f"Set {len(rows)} transaction(s) to '{label}'",
+        "new_category": label,
         "transactions": [
             {"id": str(t.id), "date": t.date.date().isoformat(), "name": t.name, "amount": _money(t.amount),
-             "current_category": names.get(t.custom_category_id) or t.plaid_category}
+             "current_category": t.plaid_category}
             for t in sorted(rows, key=lambda t: t.date)
         ],
         "warnings": warnings,
@@ -169,14 +192,18 @@ async def _categorize_preview(db: AsyncSession, hh: uuid.UUID, p: CategorizeTran
 
 
 async def _categorize_apply(db: AsyncSession, hh: uuid.UUID, p: CategorizeTransactions) -> tuple[dict, dict]:
+    label = await _categorize_label(db, hh, p)
     rows = await _categorize_rows(db, hh, p)
     before = {str(t.id): {"custom_category_id": str(t.custom_category_id) if t.custom_category_id else None,
+                          "plaid_category": t.plaid_category,
                           "is_manual_category": t.is_manual_category} for t in rows}
     for t in rows:
-        t.custom_category_id = p.category_id
+        t.plaid_category = label
+        if p.category_id:
+            t.custom_category_id = p.category_id
         t.is_manual_category = True
     await db.flush()
-    return before, {"category_id": str(p.category_id)}
+    return before, {"category_id": str(p.category_id) if p.category_id else None, "label": label}
 
 
 async def _categorize_revert(db: AsyncSession, hh: uuid.UUID, before: dict, after: dict) -> dict:
@@ -185,11 +212,14 @@ async def _categorize_revert(db: AsyncSession, hh: uuid.UUID, before: dict, afte
     )).scalars().all()
     restored, skipped = 0, 0
     for t in rows:
-        if str(t.custom_category_id) != after["category_id"]:
+        changed = (t.plaid_category != after["label"]) if "label" in after else (str(t.custom_category_id) != after["category_id"])
+        if changed:
             skipped += 1   # changed again since; leave the newer choice
             continue
         old = before[str(t.id)]
         t.custom_category_id = uuid.UUID(old["custom_category_id"]) if old["custom_category_id"] else None
+        if "plaid_category" in old:
+            t.plaid_category = old["plaid_category"]
         t.is_manual_category = old["is_manual_category"]
         restored += 1
     await db.flush()
@@ -694,6 +724,86 @@ async def _recon_preview(db: AsyncSession, hh: uuid.UUID, p: ReconciliationRepor
             "findings": [f.model_dump() for f in p.findings], "matched": p.matched, "warnings": []}
 
 
+# ─── rule.create ─────────────────────────────────────────────────────────────
+
+class CreateRule(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    match_field: Literal["name", "merchant_name"] = "name"
+    match_type: Literal["contains", "exact"] = "contains"
+    match_value: str = Field(min_length=3, max_length=500)
+    category_string: str = Field(min_length=1, max_length=255)
+    account_type_filter: str | None = Field(default=None, max_length=50)
+    priority: int = 0
+
+
+def _rule_matches(field_value: str | None, p: CreateRule) -> bool:
+    v, m = (field_value or "").lower(), p.match_value.lower()
+    return v == m if p.match_type == "exact" else m in v
+
+
+async def _rule_preview(db: AsyncSession, hh: uuid.UUID, p: CreateRule) -> dict:
+    txns = (await db.execute(select(Transaction.name, Transaction.merchant_name, Transaction.plaid_category)
+                             .where(Transaction.household_id == hh))).all()
+    hits = [t for t in txns if _rule_matches(t.name if p.match_field == "name" else t.merchant_name, p)]
+    other = {}
+    for t in hits:
+        if t.plaid_category and t.plaid_category != p.category_string and not is_uncategorized(t.plaid_category):
+            other[t.plaid_category] = other.get(t.plaid_category, 0) + 1
+    warnings = [f"Also matches {n} transaction(s) now under '{c}' (a rule only categorizes new transactions "
+                "and ones not set by hand)" for c, n in sorted(other.items(), key=lambda x: -x[1])[:3]]
+    existing = (await db.execute(select(CategorizationRule).where(
+        CategorizationRule.household_id == hh, CategorizationRule.is_active == True,  # noqa: E712
+        CategorizationRule.match_field == p.match_field,
+        func.lower(CategorizationRule.match_value) == p.match_value.lower()))).scalars().first()
+    if existing:
+        warnings.append(f"A rule '{existing.name}' already matches '{existing.match_value}'.")
+    return {"summary": f"New rule: {p.match_field.replace('_', ' ')} {p.match_type} '{p.match_value}' → "
+                       f"{p.category_string} ({len(hits)} existing transaction(s) match)",
+            "warnings": warnings}
+
+
+async def _rule_apply(db: AsyncSession, hh: uuid.UUID, p: CreateRule) -> tuple[None, dict]:
+    rule = CategorizationRule(household_id=hh, name=p.name, category_string=p.category_string,
+                              match_field=p.match_field, match_type=p.match_type, match_value=p.match_value,
+                              account_type_filter=p.account_type_filter, action="categorize", priority=p.priority,
+                              is_active=True)
+    db.add(rule)
+    await db.flush()
+    return None, {"rule_id": str(rule.id)}
+
+
+async def _rule_revert(db: AsyncSession, hh: uuid.UUID, before: dict | None, after: dict) -> dict:
+    rule = (await db.execute(select(CategorizationRule).where(
+        CategorizationRule.id == uuid.UUID(after["rule_id"]), CategorizationRule.household_id == hh))).scalar_one_or_none()
+    if rule is None:
+        return {"deleted": 0, "note": "rule was already removed"}
+    await db.delete(rule)
+    await db.flush()
+    return {"deleted": 1}
+
+
+# ─── merchant.categorize (one merchant's transactions + a rule, together) ─────
+
+class MerchantItem(BaseModel):
+    action_type: Literal["transaction.categorize", "rule.create"]
+    label: str = Field(min_length=1, max_length=300)
+    payload: dict
+
+
+class MerchantFix(BaseModel):
+    merchant: str = Field(min_length=1, max_length=255)
+    items: list[MerchantItem] = Field(min_length=1, max_length=2)
+    skipped: list[dict] = Field(default_factory=list)
+    checks: list[dict] = Field(default_factory=list)
+    document: dict = Field(default_factory=dict)
+
+
+async def _merchant_preview(db: AsyncSession, hh: uuid.UUID, p: MerchantFix) -> dict:
+    pv = await _bundle_preview(db, hh, p)
+    pv["summary"] = f"{p.merchant}: " + "; ".join(i["summary"] for i in pv["items"] if i.get("summary"))
+    return pv
+
+
 # ─── Registry ────────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
@@ -733,6 +843,12 @@ ACTION_TYPES: dict[str, ActionType] = {
     "document.crosscheck": ActionType(
         DocumentCrossCheck, "Differences between a tax form and the app, for a person to review (changes nothing)",
         _crosscheck_preview, _crosscheck_apply, _crosscheck_revert),
+    "rule.create": ActionType(
+        CreateRule, "Add a categorization rule for future transactions",
+        _rule_preview, _rule_apply, _rule_revert),
+    "merchant.categorize": ActionType(
+        MerchantFix, "Categorize one merchant's transactions and add a rule, together",
+        _merchant_preview, _bundle_apply, _bundle_revert),
     "reconciliation.report": ActionType(
         ReconciliationReport, "Statement payouts, rent and fees that don't reconcile, for a person to review "
                               "(changes nothing)",

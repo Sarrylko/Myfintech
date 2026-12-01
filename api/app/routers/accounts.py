@@ -626,10 +626,12 @@ async def update_transaction(
         raise HTTPException(status_code=404, detail="Transaction not found")
 
     data = payload.model_dump(exclude_unset=True)
+    label_changed = "plaid_category" in data and data["plaid_category"] != txn.plaid_category
     for field, value in data.items():
         setattr(txn, field, value)
 
-    if "custom_category_id" in data:
+    # A category chosen by hand (the label or a custom category) isn't overwritten by rules or syncs
+    if "custom_category_id" in data or label_changed:
         txn.is_manual_category = True
 
     await db.flush()

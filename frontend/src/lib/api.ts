@@ -3664,6 +3664,14 @@ export async function runReconciliation(): Promise<ReconciliationResult> {
   return apiFetch<ReconciliationResult>("/api/v1/reconciliation/run", { method: "POST" });
 }
 
+// ─── Categorizer agent ────────────────────────
+export async function runCategorizer(since?: string): Promise<{ queued: boolean; since: string }> {
+  return apiFetch<{ queued: boolean; since: string }>("/api/v1/categorizer/run", {
+    method: "POST",
+    body: JSON.stringify(since ? { since } : {}),
+  });
+}
+
 // ─── Document intake agent ────────────────────
 export type DocumentIntakeStatus =
   | "queued" | "running" | "waiting_ai" | "proposed" | "no_changes" | "unsupported" | "failed";

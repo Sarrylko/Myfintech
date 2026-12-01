@@ -398,12 +398,18 @@ async def _propose(ctx: Context, action_type: str, title: str, rationale: str, p
 
 
 @mcp.tool(annotations=PROPOSE)
-async def propose_categorize_transactions(ctx: Context, transaction_ids: list[str], category_id: str,
-                                          title: str, rationale: str) -> Any:
-    """Propose setting the category of up to 500 transactions (ids from search_transactions,
-    category_id from list_categories)."""
-    return await _propose(ctx, "transaction.categorize", title, rationale,
-                          {"transaction_ids": transaction_ids, "category_id": category_id})
+async def propose_categorize_transactions(ctx: Context, transaction_ids: list[str], title: str, rationale: str,
+                                          category_label: str | None = None,
+                                          category_id: str | None = None) -> Any:
+    """Propose setting the category of up to 500 transactions (ids from search_transactions).
+    Give category_label, the label reports use, e.g. "Housing > Property Tax" or "Income > Rental
+    Income" (the labels already on transactions show the scheme), or a custom category_id from
+    list_categories. The transactions are then marked as categorized by hand."""
+    if (category_label is None) == (category_id is None):
+        raise ToolError("Give exactly one of category_label or category_id")
+    payload: dict = {"transaction_ids": transaction_ids}
+    payload["category_label" if category_label else "category_id"] = category_label or category_id
+    return await _propose(ctx, "transaction.categorize", title, rationale, payload)
 
 
 @mcp.tool(annotations=PROPOSE)

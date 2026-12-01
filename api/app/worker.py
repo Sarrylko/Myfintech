@@ -26,6 +26,12 @@ celery_app.conf.update(
 # ─── Scheduled tasks ──────────────────────────
 celery_app.conf.beat_schedule = {
     # Reconciliation agent: statements vs bank, rent vs leases, manager fees (after payouts land)
+    # Categorizer agent: new uncategorized transactions, after the morning bank sync. 13:30 UTC is
+    # morning in Chicago, when the GPU PC is likely on (it retries for 12 hours otherwise).
+    "categorize-daily": {
+        "task": "app.services.categorizer.categorize_all",
+        "schedule": crontab(hour=13, minute=30),
+    },
     "reconcile-monthly": {
         "task": "app.services.reconciliation.reconcile_all",
         "schedule": crontab(day_of_month=20, hour=14, minute=0),
@@ -97,4 +103,5 @@ celery_app.conf.include = [
     "app.services.receipt_tasks",
     "app.services.document_intake",
     "app.services.reconciliation",
+    "app.services.categorizer",
 ]
