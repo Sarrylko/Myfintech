@@ -1,4 +1,5 @@
 import logging
+import time
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,7 +13,9 @@ from starlette.responses import Response
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.core.config import settings
-from app.routers import ai, analytics, auth, accounts, budget, business_documents, business_entities, capital_events, categories, email_watches, financial_documents, goals, health, insurance, investment_transactions, investments, networth, plaid, properties, property_cost_statuses, property_details, property_documents, receipts, recurring, rentals, reports, retirement, rules, salary, snaptrade, tax_planning, users, vehicles
+from app.core.database import async_session
+from app.models.agent import AgentAction
+from app.routers import agent, ai, analytics, auth, accounts, budget, business_documents, business_entities, capital_events, categories, email_watches, financial_documents, goals, health, insurance, investment_transactions, investments, networth, plaid, properties, property_cost_statuses, property_details, property_documents, receipts, recurring, rentals, reports, retirement, rules, salary, snaptrade, tax_planning, users, vehicles
 
 logging.basicConfig(
     level=getattr(logging, settings.api_log_level.upper()),
@@ -33,6 +36,35 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+# ─── Agent audit log ───────────────────────────────────────────────────────────
+# Every request made with an agent key (allowed or refused) gets a row in
+# agent_actions. app.core.agent_auth sets request.state.agent_* once the key
+# is recognised.
+class AgentAuditMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next) -> Response:
+        started = time.monotonic()
+        response = await call_next(request)
+        key_id = getattr(request.state, "agent_key_id", None)
+        if key_id is not None:
+            try:
+                async with async_session() as db:
+                    db.add(AgentAction(
+                        household_id=request.state.agent_household_id,
+                        agent_key_id=key_id,
+                        user_id=request.state.agent_user_id,
+                        kind="request",
+                        method=request.method,
+                        path=request.url.path[:500],
+                        query=(request.url.query or None) and request.url.query[:2000],
+                        status_code=response.status_code,
+                        duration_ms=int((time.monotonic() - started) * 1000),
+                    ))
+                    await db.commit()
+            except Exception:
+                logging.getLogger(__name__).exception("Couldn't write agent audit row")
+        return response
+
+
 # Rate limiter — backed by Redis so limits survive across worker restarts
 limiter = Limiter(key_func=get_remote_address, storage_uri=settings.redis_url)
 
@@ -46,6 +78,7 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(AgentAuditMiddleware)
 
 # ─── CORS ──────────────────────────────────────
 app.add_middleware(
@@ -94,6 +127,7 @@ app.include_router(salary.router, prefix="/api/v1")
 app.include_router(tax_planning.router, prefix="/api/v1")
 app.include_router(ai.router, prefix="/api/v1/ai")
 app.include_router(analytics.router, prefix="/api/v1")
+app.include_router(agent.router, prefix="/api/v1")
 
 # Trust X-Forwarded-For from the Caddy reverse proxy so slowapi's
 # get_remote_address (and request.client.host generally) sees the real
