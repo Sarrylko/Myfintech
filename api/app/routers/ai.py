@@ -13,6 +13,7 @@ Endpoints:
 import json
 import logging
 from datetime import datetime, timezone
+import uuid
 from typing import AsyncIterator, Optional
 
 import httpx
@@ -34,6 +35,7 @@ from app.models.property import Property
 from app.models.property_details import Loan
 from app.models.rental import Lease, Unit
 from app.models.user import User
+from app.services import document_qa, local_llm
 from app.services.financial_picture import CACHE_TTL, _build_prompt, cache_key, tax_projection_section
 from app.services.tax_calc import compute
 from app.services.tax_opportunities import build_opportunities
@@ -374,3 +376,42 @@ async def list_learned_answers(
     except httpx.HTTPError as e:
         log.error("RAG learned list request failed: %s", e)
         raise HTTPException(status_code=503, detail="Failed to fetch knowledge base")
+
+
+# ─── Hybrid AI: local model ──────────────────────────────────────────────────
+
+class AskDocumentRequest(BaseModel):
+    kind: str           # financial | property | business | lease
+    document_id: uuid.UUID
+    question: str
+
+
+@router.post("/ask-document")
+async def ask_document(
+    body: AskDocumentRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """Answer a question about one stored document. The local model reads the file on
+    the home network; only its short answer is returned (agents may call this with the
+    read scope, while downloading the raw file needs the documents scope)."""
+    question = body.question.strip()
+    if not question or len(question) > 1000:
+        raise HTTPException(status_code=422, detail="question must be 1–1000 characters")
+    try:
+        return await document_qa.ask(db, current_user.household_id, body.kind, body.document_id, question)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except document_qa.DocumentQAError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except local_llm.LocalLLMUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except httpx.HTTPError as e:
+        log.error("Local model request failed: %s", e)
+        raise HTTPException(status_code=502, detail="The local model returned an error")
+
+
+@router.get("/status")
+async def ai_status(current_user: User = Depends(get_current_user)):
+    """Whether the local model (GPU PC) and the RAG service are answering."""
+    return await local_llm.status()

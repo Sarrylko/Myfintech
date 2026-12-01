@@ -38,7 +38,10 @@ mcp = MCPServer(
         "a proposal that a person reviews and approves in the app (the AI Agents page). Explain your "
         "reasoning in the rationale and never propose the same change twice; check list_proposals first. "
         "Use list_properties, list_leases, list_categories and list_household_members to find the ids that "
-        "propose_* tools need."
+        "propose_* tools need. "
+        "Raw documents stay on the home network: to learn something from a paystub, W-2, statement or "
+        "lease, call ask_document with a specific question; the household's local model reads the file "
+        "and returns only the answer."
     ),
 )
 
@@ -48,7 +51,8 @@ _client: httpx.AsyncClient | None = None
 def _http() -> httpx.AsyncClient:
     global _client
     if _client is None:
-        _client = httpx.AsyncClient(base_url=API_BASE, timeout=httpx.Timeout(90.0))
+        # ask_document can wait on the local model loading (~1 min) plus reading a long document
+        _client = httpx.AsyncClient(base_url=API_BASE, timeout=httpx.Timeout(240.0))
     return _client
 
 
@@ -346,6 +350,36 @@ async def list_business_entities(ctx: Context) -> Any:
 async def list_financial_documents(ctx: Context, year: int | None = None, document_type: str | None = None) -> Any:
     """Stored financial documents (W-2s, 1099s, statements…) and their metadata."""
     return _fit(await _api(ctx, "GET", "/financial-documents", {"year": year, "document_type": document_type}))
+
+
+@mcp.tool(annotations=READ)
+async def list_documents(ctx: Context, kind: str, parent_id: str) -> Any:
+    """Documents attached to one property, business entity or lease (metadata only).
+    kind: property | business | lease; parent_id is that property's, entity's or lease's id.
+    For W-2s, 1099s and statements use list_financial_documents."""
+    paths = {"property": "/properties/{}/documents", "business": "/business-entities/{}/documents",
+             "lease": "/leases/{}/documents"}
+    if kind not in paths:
+        raise ToolError(f"kind must be one of {sorted(paths)}")
+    return _fit(await _api(ctx, "GET", paths[kind].format(parent_id)))
+
+
+@mcp.tool(annotations=READ)
+async def ask_document(ctx: Context, kind: str, document_id: str, question: str) -> Any:
+    """Ask a question about one stored document (paystub, W-2, 1099, statement, lease,
+    deed, insurance policy…). The household's LOCAL model reads the file on the home
+    network and returns only a short answer; the document itself never leaves.
+    kind: financial | property | business | lease. Ask for exactly what you need,
+    e.g. "Box 1 wages and Box 2 federal withholding". Takes up to a minute if the model
+    has to load. Fails with 503 when the GPU PC is off."""
+    return await _api(ctx, "POST", "/ai/ask-document",
+                      body={"kind": kind, "document_id": document_id, "question": question})
+
+
+@mcp.tool(annotations=READ)
+async def get_ai_status(ctx: Context) -> Any:
+    """Whether the local model (GPU PC) and the document search index are online."""
+    return await _api(ctx, "GET", "/ai/status")
 
 
 # ─── Proposals (a person approves before anything changes) ───────────────────

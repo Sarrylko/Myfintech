@@ -42,21 +42,22 @@ fi
 changed=$(git diff --name-only "$old" "$new")
 has() { grep -qE "$1" <<<"$changed"; }
 
-rebuild_api=0; migrate=0; restart_api=0; rebuild_frontend=0; compose_up=0; rebuild_mcp=0; reload_proxy=0
+rebuild_api=0; migrate=0; restart_api=0; rebuild_frontend=0; compose_up=0; rebuild_mcp=0; rebuild_ai=0; reload_proxy=0
 has '^api/(requirements[^/]*\.txt|Dockerfile)$' && rebuild_api=1
 has '^api/alembic/versions/' && migrate=1
 has '^api/' && restart_api=1
 has '^frontend/(package(-lock)?\.json|Dockerfile|next\.config\.js)$' && rebuild_frontend=1
 has '^docker-compose\.yml$' && compose_up=1
 has '^mcp/' && rebuild_mcp=1
+has '^ai/(rag-api|ingest-worker)/' && rebuild_ai=1
 has '^proxy/Caddyfile$' && reload_proxy=1
 
 echo "Deploying $(git rev-parse --short "$old") -> $(git rev-parse --short "$new"):"
 git log --oneline "$old..$new" | sed 's/^/  /'
 echo "Plan: rebuild_api=$rebuild_api migrate=$migrate restart_api=$restart_api rebuild_frontend=$rebuild_frontend" \
-     "compose_up=$compose_up rebuild_mcp=$rebuild_mcp reload_proxy=$reload_proxy"
+     "compose_up=$compose_up rebuild_mcp=$rebuild_mcp rebuild_ai=$rebuild_ai reload_proxy=$reload_proxy"
 [ "$DRY_RUN" = 1 ] && exit 0
 
 git push server main
 
-ssh -n "$SERVER" "MIGRATE=$migrate REBUILD_API=$rebuild_api REBUILD_FRONTEND=$rebuild_frontend   REBUILD_MCP=$rebuild_mcp COMPOSE_UP=$compose_up RESTART_API=$restart_api RELOAD_PROXY=$reload_proxy   bash ~/$DIR/scripts/deploy-remote.sh"
+ssh -n "$SERVER" "MIGRATE=$migrate REBUILD_API=$rebuild_api REBUILD_FRONTEND=$rebuild_frontend   REBUILD_MCP=$rebuild_mcp REBUILD_AI=$rebuild_ai COMPOSE_UP=$compose_up RESTART_API=$restart_api RELOAD_PROXY=$reload_proxy   bash ~/$DIR/scripts/deploy-remote.sh"

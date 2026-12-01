@@ -11,8 +11,10 @@ import {
   AgentKeyCreated,
   AgentProposal,
   AgentProposalStatus,
+  AiStatus,
   approveAgentProposal,
   createAgentKey,
+  getAiStatus,
   listAgentActions,
   listAgentKeys,
   listAgentProposals,
@@ -304,10 +306,31 @@ function NewKeyBox({ created, onDone }: { created: AgentKeyCreated; onDone: () =
   );
 }
 
+function AiStatusLine({ status }: { status: AiStatus }) {
+  const dot = (ok: boolean) => (
+    <span className={`inline-block h-2 w-2 rounded-full ${ok ? "bg-green-500" : "bg-red-500"}`} />
+  );
+  const llmOk = !!status.local_llm?.online;
+  const ragOk = !!status.rag?.online;
+  return (
+    <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-content-muted">
+      <span className="flex items-center gap-1.5">
+        {dot(llmOk)} Local model ({status.local_model}): {llmOk ? "online" : "offline, is the GPU PC on?"}
+      </span>
+      <span className="flex items-center gap-1.5">
+        {dot(ragOk)} Document search: {ragOk ? "online" : "offline"}
+      </span>
+      <span>Cloud AI for receipts: {status.cloud_ai_enabled ? "allowed" : "off"}</span>
+    </div>
+  );
+}
+
 function KeysTab() {
   const [keys, setKeys] = useState<AgentKey[] | null>(null);
   const [name, setName] = useState("");
   const [canPropose, setCanPropose] = useState(true);
+  const [canOpenDocs, setCanOpenDocs] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [days, setDays] = useState("");
   const [created, setCreated] = useState<AgentKeyCreated | null>(null);
   const [busy, setBusy] = useState(false);
@@ -317,6 +340,9 @@ function KeysTab() {
     listAgentKeys().then(setKeys).catch((e) => setError(e.message));
   }, []);
   useEffect(load, [load]);
+  useEffect(() => {
+    getAiStatus().then(setAiStatus).catch(() => setAiStatus(null));
+  }, []);
 
   async function create() {
     setError(null);
@@ -324,12 +350,13 @@ function KeysTab() {
     try {
       const k = await createAgentKey({
         name: name.trim(),
-        scopes: canPropose ? ["read", "propose"] : ["read"],
+        scopes: ["read", ...(canPropose ? ["propose"] : []), ...(canOpenDocs ? ["documents"] : [])],
         expires_in_days: days ? Number(days) : null,
       });
       setCreated(k);
       setName("");
       setDays("");
+      setCanOpenDocs(false);
       load();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -354,11 +381,13 @@ function KeysTab() {
   return (
     <div className="space-y-4">
       {created && <NewKeyBox created={created} onDone={() => setCreated(null)} />}
+      {aiStatus && <AiStatusLine status={aiStatus} />}
       <Card>
         <h3 className="font-semibold text-content-primary mb-1">New agent key</h3>
         <p className="text-sm text-content-muted mb-4">
           A key acts as you. Agents can read your household&apos;s data and, with &quot;Can propose changes&quot;, suggest
-          changes that wait here for your approval. They can never change anything directly.
+          changes that wait here for your approval. They can never change anything directly. Raw documents
+          (paystubs, statements, leases) stay home: agents ask questions about them and your local model answers.
         </p>
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-xs font-medium text-content-muted">
@@ -384,6 +413,13 @@ function KeysTab() {
           <label className="flex items-center gap-2 text-sm text-content-secondary pb-2">
             <input type="checkbox" checked={canPropose} onChange={(e) => setCanPropose(e.target.checked)} />
             Can propose changes
+          </label>
+          <label
+            className="flex items-center gap-2 text-sm text-content-secondary pb-2"
+            title="Lets the agent download the original files. Only for agents whose model runs on your home network."
+          >
+            <input type="checkbox" checked={canOpenDocs} onChange={(e) => setCanOpenDocs(e.target.checked)} />
+            Can open raw documents (local agents only)
           </label>
           <Button size="sm" loading={busy} disabled={!name.trim()} onClick={create}>
             Create key
@@ -422,6 +458,7 @@ function KeysTab() {
                   ) : (
                     <span className="text-xs text-content-secondary">
                       {k.scopes.includes("propose") ? "Read + propose" : "Read only"}
+                      {k.scopes.includes("documents") && " + documents"}
                       {k.expires_at && ` · until ${new Date(k.expires_at).toLocaleDateString()}`}
                     </span>
                   )}

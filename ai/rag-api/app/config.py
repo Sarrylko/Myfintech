@@ -2,7 +2,10 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    ollama_url: str = "http://ollama:11434"
+    ollama_url: str = "http://ollama:11434"   # chat model (the GPU PC in the hybrid setup)
+    embed_url: str = ""                       # embedding model; empty = same as ollama_url
+    llm_think: bool = False                   # Qwen3 thinking mode: slower, no gain for RAG answers
+    llm_num_ctx: int = 16384
     qdrant_url: str = "http://qdrant:6333"
     database_url: str = ""
     finance_doc_root: str = "/data/finance"

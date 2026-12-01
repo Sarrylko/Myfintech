@@ -57,12 +57,14 @@ async def verify_api_key(
 
 
 async def _wait_for_ollama():
-    """Poll Ollama until it responds — models may still be loading."""
-    log.info("Waiting for Ollama at %s...", settings.ollama_url)
+    """Poll the embedding Ollama until it responds — models may still be loading.
+    The chat model (GPU PC) isn't waited for: it may be off, and chat reports that itself."""
+    url = settings.embed_url or settings.ollama_url
+    log.info("Waiting for the embedding model at %s...", url)
     for attempt in range(60):
         try:
             async with httpx.AsyncClient(timeout=5) as client:
-                resp = await client.get(f"{settings.ollama_url}/api/tags")
+                resp = await client.get(f"{url}/api/tags")
                 if resp.status_code == 200:
                     log.info("Ollama is ready.")
                     return
@@ -91,13 +93,19 @@ app = FastAPI(title="MyFintech RAG API", lifespan=lifespan)
 @app.get("/health")
 async def health():
     ollama_ok = False
+    embedder_ok = False
     qdrant_ok = False
-    try:
-        async with httpx.AsyncClient(timeout=5) as client:
+    async with httpx.AsyncClient(timeout=5) as client:
+        try:
             r = await client.get(f"{settings.ollama_url}/api/tags")
             ollama_ok = r.status_code == 200
-    except Exception:
-        pass
+        except Exception:
+            pass
+        try:
+            r = await client.get(f"{settings.embed_url or settings.ollama_url}/api/tags")
+            embedder_ok = r.status_code == 200
+        except Exception:
+            pass
     db_count = 0
     doc_count = 0
     learned_count = 0
@@ -112,6 +120,7 @@ async def health():
     return {
         "status": "ok",
         "ollama": ollama_ok,
+        "embedder": embedder_ok,
         "qdrant": qdrant_ok,
         "db_collection_points": db_count,
         "doc_collection_points": doc_count,

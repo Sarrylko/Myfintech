@@ -3630,6 +3630,19 @@ export async function listAgentKeys(): Promise<AgentKey[]> {
   return apiFetch<AgentKey[]>("/api/v1/agent/keys");
 }
 
+// ─── Hybrid AI status ─────────────────────────
+export interface AiStatus {
+  local_model: string;
+  local_vision_model: string;
+  cloud_ai_enabled: boolean;
+  local_llm: { online: boolean; model_installed?: boolean; vision_model_installed?: boolean; error?: string };
+  rag: { online: boolean; error?: string };
+}
+
+export async function getAiStatus(): Promise<AiStatus> {
+  return apiFetch<AiStatus>("/api/v1/ai/status");
+}
+
 export async function createAgentKey(body: {
   name: string;
   scopes: string[];

@@ -3,6 +3,10 @@
 An agent sends `Authorization: Bearer mft_…`. The key acts as the user who
 created it, restricted to:
   - GET/HEAD requests            needs the "read" scope
+  - POST /api/v1/ai/ask-document needs the "read" scope (a local model reads the
+                                 document and returns only its answer)
+  - GET …/download (raw files)   needs the "documents" scope as well. Give it only
+                                 to agents whose model runs on the home network.
   - POST /api/v1/agent/proposals needs the "propose" scope
 Everything else is refused: agents change data only through proposals that a
 person approves. Keys, the audit log and login routes are off limits.
@@ -24,8 +28,9 @@ from app.models.user import User
 logger = logging.getLogger(__name__)
 
 KEY_PREFIX = "mft_"
-SCOPES = ("read", "propose")
+SCOPES = ("read", "propose", "documents")
 PROPOSALS_PATH = "/api/v1/agent/proposals"
+ASK_DOCUMENT_PATH = "/api/v1/ai/ask-document"
 AGENT_DENIED_PREFIXES = ("/api/v1/auth", "/api/v1/agent/keys", "/api/v1/agent/actions", "/api/v1/plaid", "/api/v1/snaptrade")
 _LAST_USED_RESOLUTION = timedelta(minutes=1)
 
@@ -50,6 +55,13 @@ def access_error(method: str, path: str, scopes: list[str]) -> str | None:
     if any(path == p or path.startswith(p + "/") for p in AGENT_DENIED_PREFIXES):
         return "Agents can't use this endpoint."
     if method in ("GET", "HEAD"):
+        if "read" not in scopes:
+            return "This key doesn't have the read scope."
+        if path.rstrip("/").endswith("/download") and "documents" not in scopes:
+            return ("Raw documents stay on the home network (Hybrid AI). This key doesn't have the "
+                    f"documents scope; use POST {ASK_DOCUMENT_PATH} to have the local model answer from it.")
+        return None
+    if method == "POST" and path.rstrip("/") == ASK_DOCUMENT_PATH:
         return None if "read" in scopes else "This key doesn't have the read scope."
     if method == "POST" and path.rstrip("/") == PROPOSALS_PATH:
         return None if "propose" in scopes else "This key doesn't have the propose scope."

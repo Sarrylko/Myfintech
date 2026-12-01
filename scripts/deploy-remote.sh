@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Server half of scripts/deploy.sh: runs on the home server after `git push server main`.
-# Flags (env, 0/1): MIGRATE REBUILD_API REBUILD_FRONTEND REBUILD_MCP COMPOSE_UP RESTART_API RELOAD_PROXY
+# Flags (env, 0/1): MIGRATE REBUILD_API REBUILD_FRONTEND REBUILD_MCP REBUILD_AI COMPOSE_UP RESTART_API RELOAD_PROXY
 #
 # Run it by path, never piped through `bash -s`: docker compose exec reads stdin and
 # would swallow the rest of a piped script.
@@ -19,7 +19,8 @@ fi
 if on REBUILD_API; then dc build api worker scheduler; fi
 if on REBUILD_FRONTEND; then dc build frontend; fi
 if on REBUILD_MCP; then dc build mcp; fi
-if on COMPOSE_UP || on REBUILD_API || on REBUILD_FRONTEND || on REBUILD_MCP; then dc up -d </dev/null; fi
+if on REBUILD_AI; then dc build rag-api ingest-worker; fi
+if on COMPOSE_UP || on REBUILD_API || on REBUILD_FRONTEND || on REBUILD_MCP || on REBUILD_AI; then dc up -d </dev/null; fi
 if on MIGRATE; then
   docker compose exec -T api sh -c 'cd /app && PYTHONPATH=/app alembic upgrade head' </dev/null
 fi

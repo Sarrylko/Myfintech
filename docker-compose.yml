@@ -12,8 +12,13 @@ x-common-env: &common-env
   SNAPTRADE_CONSUMER_KEY: ${SNAPTRADE_CONSUMER_KEY}
   ENVIRONMENT: ${ENVIRONMENT}
   DOMAIN: ${DOMAIN}
-  RAG_API_URL: ${RAG_API_URL:-http://fintech-rag-api:8000}
+  RAG_API_URL: ${RAG_API_URL:-http://rag-api:8000}
   RAG_API_KEY: ${RAG_API_KEY:-}
+  # Hybrid AI: the local model (Ollama on the GPU PC) reads raw documents
+  LOCAL_LLM_URL: ${LOCAL_LLM_URL:-}
+  LOCAL_LLM_MODEL: ${LOCAL_LLM_MODEL:-qwen3:14b}
+  LOCAL_VISION_MODEL: ${LOCAL_VISION_MODEL:-qwen2.5vl:7b}
+  CLOUD_AI_ENABLED: ${CLOUD_AI_ENABLED:-false}
   OLLAMA_RECEIPT_URL: ${OLLAMA_RECEIPT_URL:-}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   GMAIL_OAUTH_CLIENT_ID: ${GMAIL_OAUTH_CLIENT_ID:-}
@@ -163,6 +168,115 @@ services:
     cpus: 0.5
     profiles: ["default", "dev", "prod"]
 
+  # ─── Hybrid AI (RAG) ────────────────────────
+  # Index and search run here; the chat model runs on the GPU PC (LOCAL_LLM_URL).
+  # Embeddings use a small CPU model on this server, so indexing works while the PC is off.
+  qdrant:
+    image: qdrant/qdrant:v1.17.0
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - private
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/6333' 2>/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    mem_limit: 1g
+    cpus: 1.0
+    profiles: ["default", "prod"]
+
+  ollama-embed:
+    image: ollama/ollama:0.40.19
+    restart: unless-stopped
+    # Serve, then make sure the embedding model is present (a no-op once downloaded)
+    entrypoint: ["/bin/sh", "-c", "ollama serve & pid=$$!; sleep 5; ollama pull ${RAG_EMBED_MODEL:-nomic-embed-text}; wait $$pid"]
+    environment:
+      OLLAMA_KEEP_ALIVE: 24h
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      - ollama_embed:/root/.ollama
+    networks:
+      - private
+      - public          # downloads the model once
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    mem_limit: 2g
+    cpus: 2.0
+    profiles: ["default", "prod"]
+
+  ingest-worker:
+    build:
+      context: ./ai/ingest-worker
+    restart: unless-stopped
+    environment:
+      OLLAMA_URL: http://ollama-embed:11434
+      QDRANT_URL: http://qdrant:6333
+      DATABASE_URL: ${RAG_DATABASE_URL}
+      FINANCE_DOC_ROOT: /data/finance
+      EMBED_MODEL: ${RAG_EMBED_MODEL:-nomic-embed-text}
+      INGEST_API_KEY: ${INGEST_API_KEY:-}
+    volumes:
+      - ${UPLOADS_HOST_PATH:-C:/MyFintechUploads}:/data/finance:ro
+    networks:
+      - private
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      ollama-embed:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    mem_limit: 768m
+    cpus: 1.0
+    profiles: ["default", "prod"]
+
+  rag-api:
+    build:
+      context: ./ai/rag-api
+    restart: unless-stopped
+    environment:
+      OLLAMA_URL: ${LOCAL_LLM_URL}
+      EMBED_URL: http://ollama-embed:11434
+      QDRANT_URL: http://qdrant:6333
+      DATABASE_URL: ${RAG_DATABASE_URL}
+      FINANCE_DOC_ROOT: /data/finance
+      LLM_MODEL: ${RAG_LLM_MODEL:-qwen3:14b}
+      EMBED_MODEL: ${RAG_EMBED_MODEL:-nomic-embed-text}
+      RAG_API_KEY: ${RAG_API_KEY:-}
+      INGEST_WORKER_URL: http://ingest-worker:8000
+    volumes:
+      - ${UPLOADS_HOST_PATH:-C:/MyFintechUploads}:/data/finance:ro
+    networks:
+      - private
+      - public          # reaches the GPU PC on the LAN
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      ollama-embed:
+        condition: service_healthy
+      ingest-worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    mem_limit: 512m
+    cpus: 1.0
+    profiles: ["default", "prod"]
+
   # ─── Postgres ───────────────────────────────
   postgres:
     image: postgres:16-alpine
@@ -240,6 +354,10 @@ volumes:
   caddy_config:
     driver: local
   whatsapp_session:
+    driver: local
+  qdrant_data:
+    driver: local
+  ollama_embed:
     driver: local
 
 networks:

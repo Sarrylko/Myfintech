@@ -65,7 +65,7 @@ async def embed_text(text: str) -> list[float]:
     """Embed a single text string using Ollama nomic-embed-text."""
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(
-            f"{settings.ollama_url}/api/embeddings",
+            f"{settings.embed_url or settings.ollama_url}/api/embeddings",
             json={"model": settings.embed_model, "prompt": text},
         )
         resp.raise_for_status()

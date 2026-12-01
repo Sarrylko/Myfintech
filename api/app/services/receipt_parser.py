@@ -1,11 +1,12 @@
 """
 Receipt parsing service — two providers:
 
-  local   → pdfplumber (PDF text layer) + Ollama qwen2.5 text model
-             OR Ollama llava (if installed) for images / scanned PDFs
-  claude  → Claude claude-sonnet-4-6 vision API (best accuracy, handles all formats)
+  local   → pdfplumber (PDF text layer) + the local text model (LOCAL_LLM_MODEL)
+             OR the local vision model (LOCAL_VISION_MODEL) for images / scanned PDFs
+  claude  → Claude vision API. Sends the receipt to Anthropic, so it only runs
+             when CLOUD_AI_ENABLED=true (Hybrid AI privacy switch).
 
-The provider is chosen at upload time by the user.
+The provider is chosen at upload time by the user; "local" is the default.
 """
 import base64
 import json
@@ -15,12 +16,12 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.account import ReceiptLineItem, TransactionReceipt
+from app.services import local_llm
 from app.services.pdf_extractor import extract_pdf_text
 
 logger = logging.getLogger(__name__)
@@ -99,78 +100,62 @@ def _parse_response(raw: str) -> list[dict]:
 
 # ─── Local / Ollama paths ──────────────────────────────────────────────────────
 
-def _ollama_url() -> str:
-    url = settings.ollama_receipt_url.rstrip("/")
-    if not url:
-        raise RuntimeError(
-            "OLLAMA_RECEIPT_URL is not configured. "
-            "Set it in .env to the Ollama URL reachable from the API container "
-            "(e.g. http://172.21.0.4:11434) and restart."
-        )
-    return url
-
-
 def _call_ollama_text(text: str, transaction_amount: Decimal) -> list[dict]:
-    """Parse receipt text using Ollama text model (qwen2.5:7b-instruct)."""
+    """Parse receipt text with the local text model."""
     user_msg = (
         f"Transaction total on record: ${transaction_amount}\n\n"
         f"Receipt text:\n{text}"
     )
-    payload = {
-        "model": "qwen2.5:7b-instruct",
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_msg},
-        ],
-        "stream": False,
-        "options": {"temperature": 0.1},
-    }
-    with httpx.Client(timeout=120) as client:
-        resp = client.post(f"{_ollama_url()}/api/chat", json=payload)
-        resp.raise_for_status()
-    content = resp.json()["message"]["content"]
+    content = local_llm.chat_sync(
+        [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user_msg}],
+        num_ctx=8192,
+    )
     return _parse_response(content)
 
 
-def _call_ollama_vision(file_path: str, transaction_amount: Decimal) -> list[dict]:
-    """
-    Parse receipt image using Ollama llava vision model.
-    Raises RuntimeError if llava is not installed.
-    """
-    # Check if llava is available
-    with httpx.Client(timeout=10) as client:
-        tags_resp = client.get(f"{_ollama_url()}/api/tags")
-        tags_resp.raise_for_status()
-        models = [m["name"] for m in tags_resp.json().get("models", [])]
+def _pdf_page_images(file_path: str, max_pages: int = 3) -> list[str]:
+    """Render the first pages of a scanned PDF to base64 PNGs for the vision model."""
+    import io
 
-    vision_model = next((m for m in models if "llava" in m or "moondream" in m or "bakllava" in m), None)
+    import pdfplumber
+
+    images = []
+    with pdfplumber.open(file_path) as pdf:
+        for page in pdf.pages[:max_pages]:
+            buf = io.BytesIO()
+            page.to_image(resolution=150).original.save(buf, format="PNG")
+            images.append(base64.standard_b64encode(buf.getvalue()).decode("utf-8"))
+    return images
+
+
+def _call_ollama_vision(file_path: str, transaction_amount: Decimal, is_pdf: bool = False) -> list[dict]:
+    """Parse a receipt image (or scanned PDF) with the local vision model."""
+    models = local_llm.installed_models_sync()
+    vision_model = settings.local_vision_model if settings.local_vision_model in models else next(
+        (m for m in models if any(k in m for k in ("vl", "llava", "moondream", "vision"))), None)
     if not vision_model:
         raise RuntimeError(
-            "No vision model found in local Ollama. "
-            "Pull one first: docker exec fintech-ollama ollama pull llava:7b\n"
-            "Or use Claude AI parsing instead."
+            f"No vision model in the local Ollama. On the GPU PC run: ollama pull {settings.local_vision_model}"
         )
 
-    with open(file_path, "rb") as f:
-        image_b64 = base64.standard_b64encode(f.read()).decode("utf-8")
+    if is_pdf:
+        images = _pdf_page_images(file_path)
+    else:
+        with open(file_path, "rb") as f:
+            images = [base64.standard_b64encode(f.read()).decode("utf-8")]
 
-    payload = {
-        "model": vision_model,
-        "messages": [
+    content = local_llm.chat_sync(
+        [
             {"role": "system", "content": SYSTEM_PROMPT},
             {
                 "role": "user",
                 "content": f"Transaction total on record: ${transaction_amount}\n\nExtract all line items from this receipt image.",
-                "images": [image_b64],
+                "images": images,
             },
         ],
-        "stream": False,
-        "options": {"temperature": 0.1},
-    }
-    with httpx.Client(timeout=180) as client:
-        resp = client.post(f"{_ollama_url()}/api/chat", json=payload)
-        resp.raise_for_status()
-    content = resp.json()["message"]["content"]
+        model=vision_model,
+        num_ctx=8192,
+    )
     return _parse_response(content)
 
 
@@ -273,6 +258,11 @@ async def parse_receipt(receipt_id: uuid.UUID, db: AsyncSession, provider: str =
         line_items_data: list[dict] = []
 
         if provider == "claude":
+            if not settings.cloud_ai_enabled:
+                raise RuntimeError(
+                    "Cloud AI is turned off (Hybrid AI: receipts stay local). "
+                    "Use local parsing, or set CLOUD_AI_ENABLED=true to allow Claude."
+                )
             # Claude path: text for PDFs with text layer, vision for everything else
             if receipt.content_type == "application/pdf":
                 text = extract_pdf_text(file_path)
@@ -293,7 +283,7 @@ async def parse_receipt(receipt_id: uuid.UUID, db: AsyncSession, provider: str =
                     line_items_data = _call_ollama_text(text, txn_amount)
                 else:
                     # Scanned PDF — needs vision model
-                    line_items_data = _call_ollama_vision(file_path, txn_amount)
+                    line_items_data = _call_ollama_vision(file_path, txn_amount, is_pdf=True)
             else:
                 # Image — needs vision model
                 line_items_data = _call_ollama_vision(file_path, txn_amount)

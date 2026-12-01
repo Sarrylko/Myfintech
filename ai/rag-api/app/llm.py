@@ -90,7 +90,9 @@ async def stream_chat(
         "model": model,
         "messages": ollama_messages,
         "stream": True,
-        "options": {"temperature": 0.3, "num_ctx": 8192},
+        "think": settings.llm_think,
+        "keep_alive": "30m",
+        "options": {"temperature": 0.3, "num_ctx": settings.llm_num_ctx},
     }
 
     try:
@@ -119,6 +121,11 @@ async def stream_chat(
                         yield "data: [DONE]\n\n"
                         return
 
+    except httpx.ConnectError as e:
+        log.error("Local model unreachable: %s", e)
+        yield _openai_chunk("The local AI model isn't answering. The GPU PC may be off or asleep.",
+                            model, finish_reason="stop")
+        yield "data: [DONE]\n\n"
     except httpx.HTTPError as e:
         log.error("Ollama request failed: %s", e)
         yield _openai_chunk(f"Error contacting LLM: {e}", model, finish_reason="stop")
@@ -142,10 +149,12 @@ async def complete_chat(
         "model": settings.llm_model,
         "messages": ollama_messages,
         "stream": False,
-        "options": {"temperature": 0.3, "num_ctx": 8192},
+        "think": settings.llm_think,
+        "keep_alive": "30m",
+        "options": {"temperature": 0.3, "num_ctx": settings.llm_num_ctx},
     }
 
-    async with httpx.AsyncClient(timeout=180) as client:
+    async with httpx.AsyncClient(timeout=300) as client:
         resp = await client.post(
             f"{settings.ollama_url}/api/chat",
             json=payload,

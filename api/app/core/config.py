@@ -60,11 +60,18 @@ class Settings(BaseSettings):
     rag_api_url: str = ""   # e.g. http://fintech-rag-api:8000
     rag_api_key: str = ""   # must match RAG_API_KEY in docker-compose.ai.yml
 
-    # ─── Anthropic (Receipt parsing) ─────────────
+    # ─── Hybrid AI ───────────────────────────────
+    # Local model (Ollama on the GPU PC) reads raw documents; see services/local_llm.py
+    local_llm_url: str = ""                # e.g. http://192.168.1.158:11434
+    local_llm_model: str = "qwen3:14b"
+    local_vision_model: str = "qwen2.5vl:7b"
+    # Privacy switch: Claude receipt parsing sends the receipt to Anthropic. Off by default.
+    cloud_ai_enabled: bool = False
+
+    # ─── Anthropic (Receipt parsing, only when CLOUD_AI_ENABLED) ─────────
     anthropic_api_key: str = ""
 
-    # ─── Ollama (Local receipt parsing) ──────────
-    # Set to Ollama's URL reachable from API container, e.g. http://172.21.0.4:11434
+    # Legacy name for LOCAL_LLM_URL (used when LOCAL_LLM_URL is unset)
     ollama_receipt_url: str = ""
 
     # Look for .env in current dir (Docker) or parent dir (local dev from api/)
