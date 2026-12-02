@@ -32,6 +32,7 @@ import { convertToUSD, fmtInCurrency } from "@/lib/forex";
 const SankeyChart = dynamic(() => import("@/components/SankeyChart"), { ssr: false });
 import PayrollInsights from "@/components/dashboard/PayrollInsights";
 import NetWorthInsights from "@/components/dashboard/NetWorthInsights";
+import NetWorthHero from "@/components/dashboard/NetWorthHero";
 const CurrentSpendChart = dynamic(() => import("@/components/dashboard/CurrentSpendChart"), { ssr: false });
 const FinancialHistorySection = dynamic(() => import("@/components/dashboard/FinancialHistoryChart"), { ssr: false });
 
@@ -50,70 +51,13 @@ function formatBudgetPeriodShort(b: BudgetWithActual, fmtDate: (d: string) => st
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
-function NetWorthCard({
-  label,
-  value,
-  subtext,
-  color = "text-gray-900",
-  icon,
-  breakdown,
-  accent = "slate",
-  hint,
-}: {
-  hint?: string;
-  label: string;
-  value: number;
-  subtext?: string;
-  color?: string;
-  icon: React.ReactNode;
-  breakdown?: { label: string; amount: string }[];
-  accent?: "indigo" | "green" | "blue" | "amber" | "red" | "slate";
-}) {
-  const { fmt } = useCurrency();
-  const cardStyles: Record<string, string> = {
-    indigo: "bg-gradient-to-br from-indigo-50 to-white dark:from-indigo-950/40 dark:to-slate-800 border-indigo-100 dark:border-indigo-800/30",
-    green:  "bg-gradient-to-br from-emerald-50 to-white dark:from-emerald-950/40 dark:to-slate-800 border-emerald-100 dark:border-emerald-800/30",
-    blue:   "bg-gradient-to-br from-blue-50 to-white dark:from-blue-950/40 dark:to-slate-800 border-blue-100 dark:border-blue-800/30",
-    amber:  "bg-gradient-to-br from-amber-50 to-white dark:from-amber-950/40 dark:to-slate-800 border-amber-100 dark:border-amber-800/30",
-    red:    "bg-gradient-to-br from-red-50 to-white dark:from-red-950/40 dark:to-slate-800 border-red-100 dark:border-red-800/30",
-    slate:  "bg-white dark:bg-slate-800 border-gray-100 dark:border-slate-700",
-  };
-  const iconStyles: Record<string, string> = {
-    indigo: "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-600 dark:text-indigo-400",
-    green:  "bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400",
-    blue:   "bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-400",
-    amber:  "bg-amber-100 dark:bg-amber-900/50 text-amber-600 dark:text-amber-400",
-    red:    "bg-red-100 dark:bg-red-900/50 text-red-600 dark:text-red-400",
-    slate:  "bg-gray-100 dark:bg-slate-700 text-gray-500 dark:text-gray-400",
-  };
-  return (
-    <div className={`rounded-xl border p-4 ${cardStyles[accent]}`} title={hint}>
-      <div className="flex items-center gap-2.5 mb-3">
-        <span className={`p-1.5 rounded-lg ${iconStyles[accent]}`}>{icon}</span>
-        <p className="text-xs text-gray-500 dark:text-gray-400 font-semibold uppercase tracking-wider">{label}</p>
-      </div>
-      <p className={`text-2xl font-bold ${color} dark:text-white tabular-nums`}>{fmt(value)}</p>
-      {breakdown && breakdown.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5">
-          {breakdown.map((b) => (
-            <span key={b.label} className="text-xs text-gray-400 dark:text-gray-500">
-              {b.label} {b.amount}
-            </span>
-          ))}
-        </div>
-      )}
-      {subtext && <p className="text-xs text-gray-400 dark:text-gray-500 mt-1.5">{subtext}</p>}
-    </div>
-  );
-}
-
 function MiniProgressBar({ pct, alertThreshold }: { pct: number; alertThreshold: number }) {
   const clamped = Math.min(pct, 100);
-  let color = "bg-gradient-to-r from-emerald-400 to-emerald-500";
-  if (pct >= 100) color = "bg-gradient-to-r from-red-400 to-rose-500";
-  else if (pct >= alertThreshold) color = "bg-gradient-to-r from-amber-400 to-orange-400";
+  let color = "bg-green-500 dark:bg-green-400";
+  if (pct >= 100) color = "bg-red-500 dark:bg-red-400";
+  else if (pct >= alertThreshold) color = "bg-[#C8902A]";
   return (
-    <div className="w-full h-2 bg-gray-100 dark:bg-slate-700 rounded-full overflow-hidden">
+    <div className="w-full h-1.5 bg-muted rounded-full overflow-hidden">
       <div className={`h-full rounded-full ${color} transition-all duration-700 ease-out`} style={{ width: `${clamped}%` }} />
     </div>
   );
@@ -131,7 +75,7 @@ function MonthlyBudgetSection({ budgets }: { budgets: BudgetWithActual[] }) {
           href="/budgets"
           className="text-sm text-blue-600 hover:text-blue-700 font-medium border border-blue-200 px-4 py-1.5 rounded-lg hover:bg-blue-50 transition"
         >
-          Set up budgets →
+          Set up a budget
         </Link>
       </div>
     );
@@ -221,7 +165,7 @@ function LongTermBudgetSection({ budgets }: { budgets: BudgetWithActual[] }) {
           href="/budgets"
           className="text-sm text-blue-600 hover:text-blue-700 font-medium border border-blue-200 px-4 py-1.5 rounded-lg hover:bg-blue-50 transition"
         >
-          Create long-term budget →
+          Create a long-term budget
         </Link>
       </div>
     );
@@ -289,7 +233,7 @@ function RecentTransactionsSection({ transactions }: { transactions: Transaction
       <div className="flex flex-col items-center justify-center h-40 text-center">
         <p className="text-gray-400 text-sm">No transactions yet</p>
         <Link href="/accounts" className="mt-2 text-sm text-blue-600 hover:underline">
-          Connect an account →
+          Connect an account
         </Link>
       </div>
     );
@@ -346,7 +290,7 @@ function LiabilitiesSection({
       <div className="flex flex-col items-center justify-center h-40 text-center">
         <p className="text-gray-400 text-sm mb-3">No liabilities tracked</p>
         <Link href="/accounts" className="text-sm text-blue-600 hover:text-blue-700 font-medium border border-blue-200 px-4 py-1.5 rounded-lg hover:bg-blue-50 transition">
-          Add an account →
+          Add an account
         </Link>
       </div>
     );
@@ -476,7 +420,7 @@ function SankeyDashboardSection() {
       {/* Header row */}
       <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
         <div>
-          <h3 className="font-semibold text-gray-900 dark:text-white">Annual Payroll Flow</h3>
+          <h3 className="font-semibold text-[15px] text-content-primary">Annual Payroll Flow</h3>
           <p className="text-xs text-gray-400">
             Gross → Taxes → Investments → Expenses&ensp;·&ensp;
             <Link href="/settings/salary" className="text-indigo-500 hover:underline">Edit W-2 data</Link>
@@ -631,7 +575,7 @@ function AccountsPanel({ accounts, onSync, syncing, lastUpdated }: {
     <Card padding="none" className="flex flex-col h-full">
       {/* Header */}
       <div className="flex items-center justify-between px-5 pt-4 pb-3 border-b border-gray-100 dark:border-slate-700">
-        <h3 className="font-semibold text-gray-900 dark:text-white">Accounts</h3>
+        <h3 className="font-semibold text-[15px] text-content-primary">Accounts</h3>
         <div className="flex items-center gap-2 text-xs text-gray-400">
           {lastUpdated && <span>{timeAgo(lastUpdated)}</span>}
           {lastUpdated && <span className="text-gray-200">|</span>}
@@ -846,38 +790,10 @@ export default function Dashboard() {
   // ── Budget stats ───────────────────────────────────────────────────────────
   const monthName = today.toLocaleString(locale, { month: "long" });
 
-  const ICONS = {
-    cash: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
-      </svg>
-    ),
-    invest: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-      </svg>
-    ),
-    realestate: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-      </svg>
-    ),
-    networth: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-      </svg>
-    ),
-    liabilities: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 3.5 2 3.5-2 3.5 2z" />
-      </svg>
-    ),
-  };
-
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64 text-gray-400 text-sm">
-        Loading dashboard…
+        Loading your accounts…
       </div>
     );
   }
@@ -887,12 +803,11 @@ export default function Dashboard() {
     <div>
       {/* Header */}
       <PageHeader
-        title="Dashboard"
-        subtitle={today.toLocaleDateString(locale, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}
+        title={today.toLocaleDateString(locale, { weekday: "long", month: "long", day: "numeric" })}
         action={
           <div className="flex items-center gap-3">
             {lastUpdated && (
-              <span className="text-xs text-gray-400 hidden sm:block">
+              <span className="text-xs text-content-muted hidden sm:block">
                 Updated {lastUpdated.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })}
               </span>
             )}
@@ -900,7 +815,7 @@ export default function Dashboard() {
               type="button"
               onClick={() => fetchAll(true)}
               disabled={refreshing}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-800 transition disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 h-8 text-[13px] font-medium text-content-primary bg-card border border-border rounded-lg px-3 hover:border-border-strong transition disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
               {refreshing ? "Refreshing…" : "Refresh"}
@@ -909,65 +824,25 @@ export default function Dashboard() {
         }
       />
 
-      {/* Hero row — Current Spend + Accounts */}
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 mb-6">
-        <div className="lg:col-span-3">
-          <CurrentSpendChart transactions={transactions} />
-        </div>
-        <div className="lg:col-span-2">
-          <AccountsPanel
-            accounts={accounts.filter((a) => a.country === activeCountryCode)}
-            onSync={() => fetchAll(true)}
-            syncing={refreshing}
-            lastUpdated={lastUpdated}
-          />
-        </div>
-      </div>
-
-      {/* Net Worth Summary */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
-        <NetWorthCard
-          label="Net Worth"
-          value={netWorth}
-          color={netWorth >= 0 ? "text-gray-900" : "text-red-600"}
-          icon={ICONS.networth}
-          subtext={college529 > 0
-            ? `incl. ${fmt(college529)} in 529 plans`
-            : `${visibleAccounts.length} account${visibleAccounts.length !== 1 ? "s" : ""}`}
-          accent="indigo"
-          hint={netWorthHint}
-        />
-        <NetWorthCard
-          label="Cash & Banking"
-          value={cash}
-          icon={ICONS.cash}
-          subtext={`${visibleAccounts.filter((a) => a.type === "depository").length} account${visibleAccounts.filter((a) => a.type === "depository").length !== 1 ? "s" : ""}`}
-          accent="green"
-        />
-        <NetWorthCard
-          label="Investments"
-          value={investments}
-          icon={ICONS.invest}
-          subtext={`${visibleAccounts.filter((a) => ["investment","brokerage"].includes(a.type)).length} account${visibleAccounts.filter((a) => ["investment","brokerage"].includes(a.type)).length !== 1 ? "s" : ""}`}
-          accent="blue"
-        />
-        <NetWorthCard
-          label="Real Estate"
-          value={realEstateUSD}
-          icon={ICONS.realestate}
-          subtext={`${visibleProperties.length} propert${visibleProperties.length !== 1 ? "ies" : "y"}`}
-          breakdown={reBreakdown}
-          accent="amber"
-        />
-        <NetWorthCard
-          label="Liabilities"
-          value={totalLiabilities}
-          color="text-red-600"
-          icon={ICONS.liabilities}
-          subtext={`${creditAccounts.length} card${creditAccounts.length !== 1 ? "s" : ""} · ${loans.length} loan${loans.length !== 1 ? "s" : ""}`}
-          accent="red"
-        />
-      </div>
+      {/* Note face — net worth and the balance sheet drawn to scale */}
+      <NetWorthHero
+        netWorth={netWorth}
+        cash={cash}
+        investments={investments}
+        college529={college529}
+        realEstate={realEstateUSD}
+        liabilities={totalLiabilities}
+        counts={{
+          cash: visibleAccounts.filter((a) => a.type === "depository").length,
+          investments: visibleAccounts.filter((a) => ["investment", "brokerage"].includes(a.type)).length,
+          properties: visibleProperties.length,
+          cards: creditAccounts.length,
+          loans: loans.length,
+        }}
+        realEstateDetail={reBreakdown?.map((b) => `${b.label} ${b.amount}`).join(", ")}
+        hint={netWorthHint}
+        fmt={fmt}
+      />
 
       {/* Net worth change, liquidity and ratios */}
       <div className="mb-6">
@@ -985,8 +860,23 @@ export default function Dashboard() {
         />
       </div>
 
+      {/* This month's spending + accounts */}
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 mb-6">
+        <div className="lg:col-span-3">
+          <CurrentSpendChart transactions={transactions} />
+        </div>
+        <div className="lg:col-span-2">
+          <AccountsPanel
+            accounts={accounts.filter((a) => a.country === activeCountryCode)}
+            onSync={() => fetchAll(true)}
+            syncing={refreshing}
+            lastUpdated={lastUpdated}
+          />
+        </div>
+      </div>
+
       {/* Income & Expense Flow */}
-      <div className="mt-6">
+      <div className="mb-6">
         <SankeyDashboardSection />
       </div>
 
@@ -1003,11 +893,11 @@ export default function Dashboard() {
         <Card>
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="font-semibold text-gray-900 dark:text-white">{monthName} Budgets</h3>
-              <p className="text-xs text-gray-400">Monthly spending progress</p>
+              <h3 className="font-semibold text-[15px] text-content-primary">{monthName} budgets</h3>
+              <p className="text-xs text-content-muted mt-0.5">Spent so far against each limit</p>
             </div>
-            <Link href="/budgets" className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 font-medium">
-              View all →
+            <Link href="/budgets" className="text-[13px] font-medium text-action hover:underline underline-offset-4">
+              All budgets
             </Link>
           </div>
           <MonthlyBudgetSection budgets={monthlyBudgets} />
@@ -1017,11 +907,11 @@ export default function Dashboard() {
         <Card>
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="font-semibold text-gray-900 dark:text-white">Long-term Budgets</h3>
-              <p className="text-xs text-gray-400">Annual, quarterly & custom</p>
+              <h3 className="font-semibold text-[15px] text-content-primary">Long-term budgets</h3>
+              <p className="text-xs text-content-muted mt-0.5">Annual, quarterly and custom periods</p>
             </div>
-            <Link href="/budgets" className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 font-medium">
-              View all →
+            <Link href="/budgets" className="text-[13px] font-medium text-action hover:underline underline-offset-4">
+              All budgets
             </Link>
           </div>
           <LongTermBudgetSection budgets={longTermBudgets} />
@@ -1031,11 +921,11 @@ export default function Dashboard() {
         <Card>
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="font-semibold text-gray-900 dark:text-white">Recent Transactions</h3>
-              <p className="text-xs text-gray-400">Latest activity</p>
+              <h3 className="font-semibold text-[15px] text-content-primary">Recent transactions</h3>
+              <p className="text-xs text-content-muted mt-0.5">Last 8 across all accounts</p>
             </div>
-            <Link href="/transactions" className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 font-medium">
-              View all →
+            <Link href="/transactions" className="text-[13px] font-medium text-action hover:underline underline-offset-4">
+              All transactions
             </Link>
           </div>
           <RecentTransactionsSection transactions={transactions} />
@@ -1045,13 +935,13 @@ export default function Dashboard() {
         <Card>
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="font-semibold text-gray-900 dark:text-white">Liabilities</h3>
-              <p className="text-xs text-gray-400">Credit cards & mortgages</p>
+              <h3 className="font-semibold text-[15px] text-content-primary">Liabilities</h3>
+              <p className="text-xs text-content-muted mt-0.5">Credit cards and loans</p>
             </div>
             <div className="text-right">
-              <p className="text-sm font-bold text-red-600">{fmt(totalLiabilities)}</p>
-              <Link href="/accounts" className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 font-medium">
-                Manage →
+              <p className="text-sm font-semibold text-loss">{fmt(totalLiabilities)}</p>
+              <Link href="/accounts" className="text-[13px] font-medium text-action hover:underline underline-offset-4">
+                Manage accounts
               </Link>
             </div>
           </div>
@@ -1062,34 +952,6 @@ export default function Dashboard() {
           />
         </Card>
 
-        {/* Quick Links — full width */}
-        <Card className="lg:col-span-2">
-          <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Quick Links</h3>
-          <div className="grid grid-cols-3 lg:grid-cols-6 gap-3">
-            {[
-              { href: "/settings?tab=accounts", label: "Accounts", desc: `${visibleAccounts.length} connected`, emoji: "🏦", bg: "from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/20" },
-              { href: "/budgets", label: "Budgets", desc: `${monthlyBudgets.length} this month`, emoji: "📊", bg: "from-emerald-50 to-green-50 dark:from-emerald-900/30 dark:to-green-900/20" },
-              { href: "/transactions", label: "Transactions", desc: "View & categorize", emoji: "💳", bg: "from-violet-50 to-purple-50 dark:from-violet-900/30 dark:to-purple-900/20" },
-              { href: "/investments", label: "Investments", desc: "Portfolio tracker", emoji: "📈", bg: "from-cyan-50 to-sky-50 dark:from-cyan-900/30 dark:to-sky-900/20" },
-              { href: "/properties", label: "Real Estate", desc: `${properties.length} propert${properties.length !== 1 ? "ies" : "y"}`, emoji: "🏠", bg: "from-amber-50 to-yellow-50 dark:from-amber-900/30 dark:to-yellow-900/20" },
-              { href: "/settings", label: "Settings", desc: "Manage your account", emoji: "⚙️", bg: "from-slate-50 to-gray-50 dark:from-slate-700/40 dark:to-gray-700/20" },
-            ].map(({ href, label, desc, emoji, bg }) => (
-              <Link
-                key={href}
-                href={href}
-                className="flex flex-col items-center gap-2 p-3.5 rounded-xl border border-gray-100 dark:border-slate-700 hover:border-blue-200 dark:hover:border-blue-700 hover:shadow-md transition group bg-white dark:bg-slate-800"
-              >
-                <div className={`w-10 h-10 rounded-xl bg-gradient-to-br ${bg} flex items-center justify-center text-xl leading-none`}>
-                  {emoji}
-                </div>
-                <div className="text-center">
-                  <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 group-hover:text-blue-700 dark:group-hover:text-blue-400">{label}</p>
-                  <p className="text-[10px] text-gray-400 mt-0.5 leading-tight">{desc}</p>
-                </div>
-              </Link>
-            ))}
-          </div>
-        </Card>
 
       </div>
     </div>

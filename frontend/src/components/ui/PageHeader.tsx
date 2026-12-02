@@ -14,13 +14,13 @@ export function PageHeader({
   className = "",
 }: PageHeaderProps) {
   return (
-    <div className={`flex items-start justify-between gap-4 mb-6 ${className}`}>
-      <div>
-        <h1 className="text-2xl font-bold text-content-primary tracking-tight">
+    <div className={`flex flex-wrap items-end justify-between gap-x-6 gap-y-3 mb-7 ${className}`}>
+      <div className="min-w-0">
+        <h1 className="text-[28px] sm:text-[32px] leading-[1.1] font-semibold text-content-primary">
           {title}
         </h1>
         {subtitle && (
-          <p className="text-sm text-content-muted mt-0.5">{subtitle}</p>
+          <p className="text-sm text-content-muted mt-1.5">{subtitle}</p>
         )}
       </div>
       {action && (

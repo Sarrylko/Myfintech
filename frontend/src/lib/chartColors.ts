@@ -1,20 +1,20 @@
 export const CHART_COLORS = {
-  navy:   "#003366",
-  green:  "#007A33",
-  sky:    "#0ea5e9",
-  amber:  "#f59e0b",
-  violet: "#8b5cf6",
-  coral:  "#f43f5e",
-  teal:   "#14b8a6",
-  slate:  "#94a3b8",
+  navy:   "#2D4A8E",
+  green:  "#2B7D4F",
+  sky:    "#4C93AE",
+  amber:  "#C8902A",
+  violet: "#7A5BA6",
+  coral:  "#B5443A",
+  teal:   "#3B8C83",
+  slate:  "#959E93",
 
-  navyFade:   "rgba(0, 51, 102, 0)",
-  greenFade:  "rgba(0, 122, 51, 0)",
-  skyFade:    "rgba(14, 165, 233, 0)",
-  coralFade:  "rgba(244, 63, 94, 0)",
-  violetFade: "rgba(139, 92, 246, 0)",
-  tealFade:   "rgba(20, 184, 166, 0)",
-  amberFade:  "rgba(245, 158, 11, 0)",
+  navyFade:   "rgba(45, 74, 142, 0)",
+  greenFade:  "rgba(43, 125, 79, 0)",
+  skyFade:    "rgba(76, 147, 174, 0)",
+  coralFade:  "rgba(181, 68, 58, 0)",
+  violetFade: "rgba(122, 91, 166, 0)",
+  tealFade:   "rgba(59, 140, 131, 0)",
+  amberFade:  "rgba(200, 144, 42, 0)",
 };
 
 /** Ordered palette for cycling through multi-series charts */
@@ -31,14 +31,14 @@ export const CHART_PALETTE = [
 
 export const CHART_AXIS_STYLE = {
   fontSize: 11,
-  fill: "#7a8fa6",
-  fontFamily: "var(--font-jakarta, ui-sans-serif)",
+  fill: "#636D64",
+  fontFamily: "var(--font-archivo, ui-sans-serif)",
 };
 
 export const CHART_GRID_PROPS = {
   horizontal: true,
   vertical: false,
-  stroke: "#e4e8ed",
+  stroke: "#E1E6DE",
   strokeOpacity: 0.5,
-  strokeDasharray: "4 4",
+  strokeDasharray: "2 3",
 };

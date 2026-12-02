@@ -3,155 +3,200 @@
 @tailwind utilities;
 
 /* ═══════════════════════════════════════════════════════════════
-   DESIGN TOKENS — Light Theme
-   Professional Finance Authority: #003366 · #007A33 · #A0B3C4 · #F2F2F2 · #333333
+   MYFINTECH — "SECURITY PRINT"
+   Banknote paper, intaglio ink, portrait blue, note green, cinnabar.
+   Flat surfaces: hierarchy comes from paper tone, not shadow.
+   One engraved moment (the net-worth note face); nothing else decorated.
    ═══════════════════════════════════════════════════════════════ */
 :root {
-  /* ── Page surfaces ── */
-  --bg-page:     #F2F2F2;
-  --bg-card:     #ffffff;
-  --bg-elevated: #ffffff;
-  --bg-subtle:   #f8f9fb;
-  --bg-muted:    #edf1f5;
+  /* ── Paper ── */
+  --bg-page:     #ECEFE9;
+  --bg-card:     #FDFEFC;
+  --bg-elevated: #FFFFFF;
+  --bg-subtle:   #F3F6F1;
+  --bg-muted:    #E6EAE3;
 
-  /* ── Borders ── */
-  --border-subtle: #e4e8ed;
-  --border:        #c8d2db;
-  --border-strong: #a0b3c4;
+  /* ── Rules ── */
+  --border-subtle: #E1E6DE;
+  --border:        #CDD4CA;
+  --border-strong: #A9B2A6;
 
-  /* ── Typography ── */
-  --text-primary:   #333333;
-  --text-secondary: #4a5568;
-  --text-muted:     #7a8fa6;
-  --text-disabled:  #a0b3c4;
+  /* ── Ink ── */
+  --text-primary:   #1A2220;
+  --text-secondary: #3C463F;
+  --text-muted:     #5F6960;
+  --text-disabled:  #A9B2A6;
 
-  /* ── Sidebar — deep navy #003366 ── */
-  --sidebar-bg:               #003366;
-  --sidebar-border:           #00285a;
-  --sidebar-text:             #a0b3c4;
-  --sidebar-text-hover:       #f2f2f2;
-  --sidebar-active-bg:        rgba(0, 122, 51, 0.20);
-  --sidebar-active-text:      #ffffff;
-  --sidebar-active-indicator: #007A33;
-  --sidebar-section-label:    #4d7aaa;
-  --sidebar-footer-border:    rgba(255, 255, 255, 0.08);
+  /* ── Money semantics ── */
+  --gain:   #21673F;
+  --loss:   #9A3530;
+  --action: #2D4A8E;
+  --hatch:  #9A3530;
 
-  /* ── Brand ── */
-  --accent:        #007A33;
-  --accent-light:  #009940;
-  --accent-subtle: #eaf5ee;
+  /* ── Rail ── */
+  --sidebar-bg:               #E2E7DF;
+  --sidebar-border:           #D2D9CF;
+  --sidebar-text:             #4F5A52;
+  --sidebar-text-hover:       #1A2220;
+  --sidebar-active-bg:        #FDFEFC;
+  --sidebar-active-text:      #1A2220;
+  --sidebar-active-indicator: #2D4A8E;
+  --sidebar-section-label:    #6F7A71;
+  --sidebar-footer-border:    #D2D9CF;
 
-  /* ── Semantic status ── */
-  --destructive: #dc2626;
-  --ring:        #003366;
+  /* ── Legacy aliases (kept for components that still read them) ── */
+  --accent:        #21673F;
+  --accent-light:  #2B7D4F;
+  --accent-subtle: #EDF6F0;
+  --destructive:   #9A3530;
+  --ring:          #2D4A8E;
 
-  /* ── Shadows ── */
-  --shadow-xs: 0 1px 2px rgba(0, 51, 102, 0.06);
-  --shadow-sm: 0 1px 3px rgba(0, 51, 102, 0.08), 0 1px 2px rgba(0, 51, 102, 0.05);
-  --shadow-md: 0 4px 8px rgba(0, 51, 102, 0.09), 0 2px 4px rgba(0, 51, 102, 0.06);
-  --shadow-lg: 0 8px 24px rgba(0, 51, 102, 0.11), 0 2px 8px rgba(0, 51, 102, 0.07);
+  /* ── Engraving ── */
+  --guilloche: #2D4A8E;
+
+  /* ── Elevation: only popovers and modals lift off the paper ── */
+  --shadow-xs: 0 1px 0 rgba(26, 34, 32, 0.04);
+  --shadow-sm: 0 1px 0 rgba(26, 34, 32, 0.05);
+  --shadow-md: 0 1px 2px rgba(26, 34, 32, 0.06), 0 8px 20px -10px rgba(26, 34, 32, 0.18);
+  --shadow-lg: 0 2px 4px rgba(26, 34, 32, 0.06), 0 18px 44px -14px rgba(26, 34, 32, 0.28);
+
+  color-scheme: light;
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   DESIGN TOKENS — Dark Theme  (deep navy elevation stack)
-   ═══════════════════════════════════════════════════════════════ */
 .dark {
-  /* ── Page surfaces ── */
-  --bg-page:     #0a0f1a;
-  --bg-card:     #0f1929;
-  --bg-elevated: #162238;
-  --bg-subtle:   #0c1422;
-  --bg-muted:    #182035;
+  --bg-page:     #121A17;
+  --bg-card:     #18221E;
+  --bg-elevated: #1F2A26;
+  --bg-subtle:   #151E1B;
+  --bg-muted:    #212C28;
 
-  /* ── Borders ── */
-  --border-subtle: #182035;
-  --border:        #1e2e48;
-  --border-strong: #2a4266;
+  --border-subtle: #222D29;
+  --border:        #2D3A35;
+  --border-strong: #3E4D47;
 
-  /* ── Typography ── */
-  --text-primary:   #f2f2f2;
-  --text-secondary: #a0b3c4;
-  --text-muted:     #5580aa;
-  --text-disabled:  #2e4a6a;
+  --text-primary:   #E6EBE4;
+  --text-secondary: #B3BDB4;
+  --text-muted:     #8A968D;
+  --text-disabled:  #56625B;
 
-  /* ── Sidebar — deeper navy ── */
-  --sidebar-bg:               #001f40;
-  --sidebar-border:           #002952;
-  --sidebar-text:             #a0b3c4;
-  --sidebar-text-hover:       #f2f2f2;
-  --sidebar-active-bg:        rgba(0, 122, 51, 0.25);
-  --sidebar-active-text:      #ffffff;
-  --sidebar-active-indicator: #00b84d;
-  --sidebar-section-label:    #3d6080;
-  --sidebar-footer-border:    rgba(255, 255, 255, 0.07);
+  --gain:   #6CC08F;
+  --loss:   #E58A80;
+  --action: #9DB3E6;
+  --hatch:  #E58A80;
 
-  /* ── Brand ── */
-  --accent:        #009940;
-  --accent-light:  #00b84d;
-  --accent-subtle: rgba(0, 122, 51, 0.15);
+  --sidebar-bg:               #0F1613;
+  --sidebar-border:           #1D2723;
+  --sidebar-text:             #A5B0A7;
+  --sidebar-text-hover:       #E6EBE4;
+  --sidebar-active-bg:        #1F2A26;
+  --sidebar-active-text:      #F0F3EE;
+  --sidebar-active-indicator: #9DB3E6;
+  --sidebar-section-label:    #6F7C74;
+  --sidebar-footer-border:    #1D2723;
 
-  /* ── Semantic status ── */
-  --destructive: #f87171;
-  --ring:        #007A33;
+  --accent:        #6CC08F;
+  --accent-light:  #8BD0A7;
+  --accent-subtle: rgba(108, 192, 143, 0.12);
+  --destructive:   #E58A80;
+  --ring:          #9DB3E6;
 
-  /* ── Shadows ── */
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.50);
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.60), 0 1px 2px rgba(0, 0, 0, 0.40);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.50), 0 2px 4px rgba(0, 0, 0, 0.40);
-  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.60), 0 2px 8px rgba(0, 0, 0, 0.40);
+  --guilloche: #9DB3E6;
+
+  --shadow-xs: 0 1px 0 rgba(0, 0, 0, 0.30);
+  --shadow-sm: 0 1px 0 rgba(0, 0, 0, 0.30);
+  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.40), 0 10px 24px -10px rgba(0, 0, 0, 0.60);
+  --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.40), 0 20px 48px -14px rgba(0, 0, 0, 0.70);
+
+  color-scheme: dark;
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   BASE STYLES
+   BASE
    ═══════════════════════════════════════════════════════════════ */
+/* Closed slide-out panels park off the right edge; don't let them
+   make the whole app scroll sideways. */
+html { overflow-x: hidden; }
+
 body {
   background: var(--bg-page);
   color: var(--text-primary);
-  font-family: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-archivo), ui-sans-serif, system-ui, sans-serif;
+  /* Figures line up in every column, on every page */
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Smooth theme transitions — background and border only to avoid jank */
+/* Width is the hierarchy: titles run wide, reading text runs normal */
+h1 { font-stretch: 116%; letter-spacing: -0.01em; }
+h2, h3 { font-stretch: 106%; }
+
+/* Labels are never shouted. Anywhere a page asks for an all-caps
+   tracked label, set it sentence-case in the semi-expanded cut instead. */
+main .uppercase,
+.sidebar-section-label {
+  text-transform: none;
+  letter-spacing: 0.005em;
+  font-stretch: 112%;
+}
+
+::selection { background: #B9C8E8; color: #1A2220; }
+.dark ::selection { background: #243C75; color: #F0F3EE; }
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
 *, *::before, *::after {
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
+button, a, input, select, textarea {
+  transition: background-color 0.1s ease, border-color 0.1s ease,
+              color 0.1s ease, box-shadow 0.1s ease, opacity 0.1s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── Type utilities ── */
+.figure-wide  { font-stretch: 125%; font-feature-settings: "tnum" 1, "lnum" 1; letter-spacing: -0.02em; }
+.label-wide   { font-stretch: 112%; letter-spacing: 0.005em; }
 
 /* ═══════════════════════════════════════════════════════════════
-   RECHARTS OVERRIDES — Finance Clarity design system
+   CHARTS
    ═══════════════════════════════════════════════════════════════ */
 .recharts-cartesian-axis-tick text {
-  font-family: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-archivo), ui-sans-serif, system-ui, sans-serif;
+  fill: var(--text-muted);
 }
+.recharts-cartesian-grid line { stroke: var(--border-subtle); }
 .recharts-tooltip-cursor {
   stroke: var(--border-strong);
   stroke-width: 1px;
-  stroke-dasharray: 4 4;
+  stroke-dasharray: 2 3;
 }
 .recharts-legend-item-text {
   font-size: 12px !important;
   color: var(--text-secondary) !important;
 }
 
-/* Interactive elements: snappy, include color + shadow */
-button, a, input, select, textarea {
-  transition: background-color 0.1s ease, border-color 0.1s ease,
-              color 0.1s ease, box-shadow 0.1s ease, opacity 0.1s ease;
-}
-
-/* Thin scrollbars (sidebar) */
+/* Thin scrollbars (rail) */
 .sidebar-scroll::-webkit-scrollbar { width: 4px; }
 .sidebar-scroll::-webkit-scrollbar-track { background: transparent; }
-.sidebar-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.10); border-radius: 2px; }
-.sidebar-scroll::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.20); }
+.sidebar-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+.sidebar-scroll::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
 
 /* ═══════════════════════════════════════════════════════════════
-   DARK MODE — Tailwind utility overrides
-   Maps hardcoded Tailwind color utilities to CSS design tokens
-   so all 16 page files get proper dark theme without editing them.
+   DARK MODE — maps hardcoded Tailwind utilities onto the tokens
+   so every page gets a proper dark theme without being edited.
    ═══════════════════════════════════════════════════════════════ */
-
-/* ── Background overrides ── */
 .dark .bg-white          { background-color: var(--bg-card); }
 
 .dark .bg-slate-50,
@@ -161,29 +206,28 @@ button, a, input, select, textarea {
 .dark .bg-gray-100       { background-color: var(--bg-muted); }
 
 .dark .bg-slate-200,
-.dark .bg-gray-200       { background-color: #243550; }
+.dark .bg-gray-200       { background-color: #2A3631; }
 
 .dark .bg-slate-700,
-.dark .bg-gray-700       { background-color: #1a2c44; }
+.dark .bg-gray-700       { background-color: #25302C; }
 
 .dark .bg-slate-800,
 .dark .bg-gray-800       { background-color: var(--bg-card); }
 
 .dark .bg-slate-900,
-.dark .bg-gray-900       { background-color: #0d1520; }
+.dark .bg-gray-900       { background-color: #0F1613; }
 
 .dark .bg-slate-950,
 .dark .bg-gray-950       { background-color: var(--bg-page); }
 
-/* ── Text overrides ── */
 .dark .text-gray-900,
 .dark .text-slate-900    { color: var(--text-primary); }
 
 .dark .text-gray-800,
-.dark .text-slate-800    { color: #d0dff0; }
+.dark .text-slate-800    { color: #D3DAD2; }
 
 .dark .text-gray-700,
-.dark .text-slate-700    { color: #a8bed8; }
+.dark .text-slate-700    { color: #C0C9C0; }
 
 .dark .text-gray-600,
 .dark .text-slate-600    { color: var(--text-secondary); }
@@ -192,9 +236,8 @@ button, a, input, select, textarea {
 .dark .text-slate-500    { color: var(--text-muted); }
 
 .dark .text-gray-400,
-.dark .text-slate-400    { color: #3d5570; }
+.dark .text-slate-400    { color: #75817A; }
 
-/* ── Border overrides ── */
 .dark .border-gray-100,
 .dark .border-slate-100  { border-color: var(--border-subtle); }
 
@@ -213,21 +256,40 @@ button, a, input, select, textarea {
 .dark .border-gray-800,
 .dark .border-slate-800  { border-color: var(--border-subtle); }
 
-/* ── Divide overrides ── */
-.dark .divide-gray-100 > * + * { border-color: var(--border-subtle); }
-.dark .divide-gray-200 > * + * { border-color: var(--border); }
-.dark .divide-gray-300 > * + * { border-color: var(--border-strong); }
+/* Pale tint fills (icon tiles, chips, callouts) become low-alpha ink on dark paper */
+.dark .bg-green-50, .dark .bg-emerald-50, .dark .bg-green-100, .dark .bg-emerald-100 { background-color: rgba(108, 192, 143, 0.12); }
+.dark .bg-red-50, .dark .bg-rose-50, .dark .bg-red-100, .dark .bg-rose-100     { background-color: rgba(229, 138, 128, 0.12); }
+.dark .bg-blue-50, .dark .bg-indigo-50, .dark .bg-blue-100, .dark .bg-indigo-100,
+.dark .bg-primary-50, .dark .bg-sky-50                                         { background-color: rgba(157, 179, 230, 0.12); }
+.dark .bg-amber-50, .dark .bg-orange-50, .dark .bg-yellow-50,
+.dark .bg-amber-100, .dark .bg-orange-100, .dark .bg-yellow-100                { background-color: rgba(214, 163, 74, 0.12); }
+.dark .bg-violet-50, .dark .bg-purple-50, .dark .bg-violet-100, .dark .bg-purple-100 { background-color: rgba(167, 139, 214, 0.12); }
+.dark .bg-teal-50, .dark .bg-cyan-50                                            { background-color: rgba(108, 180, 170, 0.12); }
+.dark .bg-white\/50, .dark .bg-white\/60, .dark .bg-white\/70,
+.dark .bg-white\/80, .dark .bg-white\/90                                        { background-color: var(--bg-elevated); }
+.dark .border-red-100, .dark .border-red-200, .dark .border-green-100, .dark .border-green-200,
+.dark .border-blue-100, .dark .border-blue-200, .dark .border-amber-100, .dark .border-amber-200,
+.dark .border-emerald-100, .dark .border-emerald-200, .dark .border-orange-200 { border-color: var(--border); }
 
-/* ── Shadow overrides ── */
-.dark .shadow-xs { box-shadow: var(--shadow-xs); }
-.dark .shadow-sm { box-shadow: var(--shadow-sm); }
-.dark .shadow    { box-shadow: var(--shadow-md); }
-.dark .shadow-md { box-shadow: var(--shadow-md); }
-.dark .shadow-lg { box-shadow: var(--shadow-lg); }
+/* Match Tailwind's own divide selector so these actually win */
+.dark .divide-gray-50 > :not([hidden]) ~ :not([hidden]),
+.dark .divide-slate-50 > :not([hidden]) ~ :not([hidden]),
+.dark .divide-gray-100 > :not([hidden]) ~ :not([hidden]),
+.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]) { border-color: var(--border-subtle); }
+.dark .divide-gray-200 > :not([hidden]) ~ :not([hidden]),
+.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) { border-color: var(--border); }
+.dark .divide-gray-300 > :not([hidden]) ~ :not([hidden]) { border-color: var(--border-strong); }
 
-/* ── Input / Form element overrides ──
-   Critical: many pages have inputs with bg-white/border-gray-200 and zero dark: overrides.
-   These rules fix all of them globally without touching page files. ── */
+/* Money colours: page code writes light-mode shades (green-600, red-600,
+   blue-600); on dark paper those need the lifted ink. */
+.dark .text-green-500, .dark .text-green-600, .dark .text-green-700,
+.dark .text-emerald-500, .dark .text-emerald-600, .dark .text-emerald-700 { color: var(--gain); }
+.dark .text-red-500, .dark .text-red-600, .dark .text-red-700,
+.dark .text-rose-500, .dark .text-rose-600, .dark .text-rose-700 { color: var(--loss); }
+.dark .text-blue-600, .dark .text-blue-700,
+.dark .text-indigo-600, .dark .text-indigo-700,
+.dark .text-primary-600, .dark .text-primary-700 { color: var(--action); }
+
 .dark input:not([class*="bg-"]),
 .dark select:not([class*="bg-"]),
 .dark textarea:not([class*="bg-"]) {
@@ -244,19 +306,16 @@ button, a, input, select, textarea {
   color: var(--text-primary);
 }
 
-/* Placeholder text in dark mode */
 .dark ::placeholder {
   color: var(--text-muted);
   opacity: 1;
 }
 
-/* Focus rings in dark mode */
 .dark .focus\:ring-primary-500:focus,
 .dark .focus-visible\:ring-primary-500:focus-visible {
-  --tw-ring-color: #007A33;
+  --tw-ring-color: var(--ring);
 }
 
-/* ── Hover state overrides ── */
 .dark .hover\:bg-gray-50:hover,
 .dark .hover\:bg-slate-50:hover  { background-color: var(--bg-subtle); }
 
@@ -264,75 +323,101 @@ button, a, input, select, textarea {
 .dark .hover\:bg-slate-100:hover { background-color: var(--bg-muted); }
 
 .dark .hover\:bg-gray-700:hover,
-.dark .hover\:bg-slate-700:hover { background-color: #1a2c44; }
+.dark .hover\:bg-slate-700:hover { background-color: #25302C; }
 
-/* ── Gradient overrides (dashboard hero cards etc.) ── */
-.dark .from-indigo-50  { --tw-gradient-from: rgba(99, 102, 241, 0.08); }
-.dark .from-emerald-50 { --tw-gradient-from: rgba(16, 185, 129, 0.08); }
-.dark .from-blue-50    { --tw-gradient-from: rgba(59, 130, 246, 0.08); }
-.dark .from-amber-50   { --tw-gradient-from: rgba(245, 158, 11, 0.08); }
-.dark .from-rose-50    { --tw-gradient-from: rgba(244, 63, 94, 0.08); }
-.dark .from-violet-50  { --tw-gradient-from: rgba(139, 92, 246, 0.08); }
+.dark .from-indigo-50  { --tw-gradient-from: rgba(157, 179, 230, 0.06); }
+.dark .from-emerald-50 { --tw-gradient-from: rgba(108, 192, 143, 0.06); }
+.dark .from-blue-50    { --tw-gradient-from: rgba(157, 179, 230, 0.06); }
+.dark .from-amber-50   { --tw-gradient-from: rgba(245, 158, 11, 0.06); }
+.dark .from-rose-50    { --tw-gradient-from: rgba(229, 138, 128, 0.06); }
+.dark .from-violet-50  { --tw-gradient-from: rgba(139, 92, 246, 0.06); }
 .dark .to-white        { --tw-gradient-to: var(--bg-card); }
 .dark .to-slate-800,
 .dark .to-gray-800     { --tw-gradient-to: var(--bg-card); }
 
-/* ═══════════════════════════════════════════════════════════════
-   SIDEBAR UTILITY CLASSES
-   Named classes so layout.tsx uses className only (no inline style)
-   ═══════════════════════════════════════════════════════════════ */
-.sidebar-surface   { background-color: #003366 !important; }
-.sidebar-border-r  { border-right: 1px solid #00285a; }
-.sidebar-footer-divider { border-top: 1px solid rgba(255, 255, 255, 0.10); }
-.sidebar-section-label  { color: #4d7aaa; }
-.logo-gradient     { background: linear-gradient(135deg, #002952 0%, #004a99 100%); }
-.header-surface    { background-color: var(--bg-card); border-bottom: 1px solid var(--border-subtle); box-shadow: var(--shadow-xs); }
-.text-primary-var  { color: var(--text-primary); }
-
-/* NavLink base + states */
-.nav-link {
-  color: #a0b3c4;
-}
-.nav-link:hover {
-  background-color: rgba(255, 255, 255, 0.10);
-  color: #ffffff;
-}
-.nav-link.nav-active {
-  background-color: rgba(0, 122, 51, 0.22);
-  color: #ffffff;
-}
-.nav-link.nav-active .nav-icon {
-  color: #00cc55;
-}
-.nav-link .nav-icon {
-  color: #a0b3c4;
-}
-.nav-link:hover .nav-icon {
-  color: #ffffff;
-}
-
-/* Active left-pill indicator — finance green */
-.nav-active-pill {
-  position: absolute;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 2px;
-  height: 20px;
-  border-radius: 0 2px 2px 0;
-  background-color: #007A33;
-}
-
-/* Theme toggle button */
-.sidebar-btn {
-  color: #a0b3c4;
-}
-.sidebar-btn:hover {
-  background-color: rgba(255, 255, 255, 0.10);
-  color: #ffffff;
-}
-
-/* ── Ring offset in dark mode ── */
 .dark .focus-visible\:ring-offset-2:focus-visible {
   --tw-ring-offset-color: var(--bg-card);
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   RAIL (sidebar) + HEADER
+   ═══════════════════════════════════════════════════════════════ */
+.sidebar-surface        { background-color: var(--sidebar-bg); }
+.sidebar-border-r       { border-right: 1px solid var(--sidebar-border); }
+.sidebar-footer-divider { border-top: 1px solid var(--sidebar-footer-border); }
+.sidebar-section-label  { color: var(--sidebar-section-label); }
+.header-surface {
+  background-color: color-mix(in srgb, var(--bg-page) 88%, transparent);
+  backdrop-filter: saturate(1.2) blur(8px);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.nav-link { color: var(--sidebar-text); }
+.nav-link:hover {
+  background-color: color-mix(in srgb, var(--sidebar-active-bg) 55%, transparent);
+  color: var(--sidebar-text-hover);
+}
+.nav-link.nav-active {
+  background-color: var(--sidebar-active-bg);
+  color: var(--sidebar-active-text);
+  box-shadow: 0 0 0 1px var(--sidebar-border);
+  font-weight: 600;
+}
+.nav-link .nav-icon { color: var(--sidebar-section-label); }
+.nav-link:hover .nav-icon { color: var(--sidebar-text-hover); }
+.nav-link.nav-active .nav-icon { color: var(--sidebar-active-indicator); }
+
+.nav-active-pill {
+  position: absolute;
+  left: -12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 18px;
+  border-radius: 0 3px 3px 0;
+  background-color: var(--sidebar-active-indicator);
+}
+
+.sidebar-btn { color: var(--sidebar-text); }
+.sidebar-btn:hover {
+  background-color: color-mix(in srgb, var(--sidebar-active-bg) 55%, transparent);
+  color: var(--sidebar-text-hover);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   NOTE FACE — the one engraved surface (dashboard net worth)
+   ═══════════════════════════════════════════════════════════════ */
+.note-face {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.note-face::before {
+  /* inner frame rule, as on a printed note */
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  pointer-events: none;
+}
+.note-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--hatch) 0 1.5px,
+    transparent 1.5px 5px
+  );
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .note-draw path {
+    stroke-dasharray: 2400;
+    stroke-dashoffset: 2400;
+    animation: note-draw 1.6s cubic-bezier(.3,.6,.2,1) forwards;
+  }
+  .note-draw path:nth-child(2n) { animation-delay: 0.12s; }
+  .note-draw path:nth-child(3n) { animation-delay: 0.24s; }
+}
+@keyframes note-draw { to { stroke-dashoffset: 0; } }

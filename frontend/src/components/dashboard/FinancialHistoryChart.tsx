@@ -12,11 +12,11 @@ import type { NetWorthSnapshot } from "@/lib/api";
 type TimeRange = "30D" | "90D" | "1Y" | "All";
 
 const METRICS = [
-  { key: "net_worth",        label: "Net Worth",    color: "#003366" },
-  { key: "total_cash",       label: "Cash",         color: "#007A33" },
-  { key: "total_investments",label: "Investments",  color: "#0ea5e9" },
-  { key: "total_real_estate",label: "Real Estate",  color: "#f59e0b" },
-  { key: "total_debts",      label: "Liabilities",  color: "#f43f5e" },
+  { key: "net_worth",        label: "Net Worth",    color: "#2D4A8E" },
+  { key: "total_cash",       label: "Cash",         color: "#2B7D4F" },
+  { key: "total_investments",label: "Investments",  color: "#4C93AE" },
+  { key: "total_real_estate",label: "Real Estate",  color: "#C8902A" },
+  { key: "total_debts",      label: "Liabilities",  color: "#B5443A" },
 ] as const;
 
 function HistoryTooltip({ active, payload, label }: { active?: boolean; payload?: {name: string; value: number; color: string}[]; label?: string }) {
@@ -271,7 +271,7 @@ export default function FinancialHistoryChart({
       {filtered.length >= 2 && showTrend && (
         <div className="flex items-center gap-1.5 mt-2 pt-2 border-t border-gray-50 dark:border-slate-700">
           <svg width="18" height="6" className="overflow-visible shrink-0">
-            <line x1="0" y1="3" x2="18" y2="3" stroke="#8b5cf6" strokeWidth="1.5" strokeDasharray="5 4" strokeOpacity="0.65" />
+            <line x1="0" y1="3" x2="18" y2="3" stroke="#7A5BA6" strokeWidth="1.5" strokeDasharray="5 4" strokeOpacity="0.65" />
           </svg>
           <span className="text-xs text-gray-400 dark:text-gray-500">Dashed lines show linear trend for each metric</span>
         </div>

@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { login, register, getProfile } from "@/lib/api";
+import { RosetteMark } from "@/components/ui/Guilloche";
 
 type Mode = "login" | "register";
 
@@ -40,30 +41,32 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        {/* Logo */}
-        <div className="text-center mb-8">
-          <a href="/" className="text-2xl font-bold text-gray-900">
+    <div className="min-h-screen bg-page flex items-center justify-center p-4">
+      <div className="w-full max-w-[400px]">
+        <div className="mb-8">
+          <RosetteMark className="w-11 h-11 text-primary-600 dark:text-primary-300" />
+          <h1 className="mt-5 text-[30px] leading-tight font-semibold text-content-primary">
             MyFintech
-          </a>
-          <p className="text-gray-500 mt-1 text-sm">Personal Finance Dashboard</p>
+          </h1>
+          <p className="text-content-muted mt-1.5 text-sm">
+            Your household&rsquo;s accounts, assets and debts in one ledger.
+          </p>
         </div>
 
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-8">
+        <div className="bg-card rounded-panel border border-border-subtle p-7">
           {/* Tabs */}
-          <div className="flex rounded-lg bg-gray-100 p-1 mb-6">
+          <div className="flex rounded-lg bg-muted p-1 mb-6">
             {(["login", "register"] as Mode[]).map((m) => (
               <button
                 key={m}
                 onClick={() => { setMode(m); setError(""); }}
                 className={`flex-1 py-2 text-sm font-medium rounded-md transition ${
                   mode === m
-                    ? "bg-white shadow-sm text-gray-900"
+                    ? "bg-card text-content-primary shadow-[0_0_0_1px_var(--border-subtle)]"
                     : "text-gray-500 hover:text-gray-700"
                 }`}
               >
-                {m === "login" ? "Sign In" : "Create Account"}
+                {m === "login" ? "Sign in" : "Create account"}
               </button>
             ))}
           </div>
@@ -72,14 +75,14 @@ export default function LoginPage() {
             {mode === "register" && (
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Full Name
+                  Full name
                 </label>
                 <input
                   type="text"
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2.5 text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+                  className="w-full border border-border rounded-lg px-3.5 py-2.5 text-sm text-content-primary bg-elevated focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent"
                   placeholder="Jane Doe"
                 />
               </div>
@@ -94,7 +97,7 @@ export default function LoginPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+                className="w-full border border-border rounded-lg px-3.5 py-2.5 text-sm text-content-primary bg-elevated focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent"
                 placeholder="you@example.com"
               />
             </div>
@@ -108,7 +111,7 @@ export default function LoginPage() {
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-4 py-2.5 text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+                className="w-full border border-border rounded-lg px-3.5 py-2.5 text-sm text-content-primary bg-elevated focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent"
                 placeholder="••••••••"
               />
             </div>
@@ -122,15 +125,15 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full bg-primary-600 text-white py-2.5 rounded-lg font-medium text-sm hover:bg-primary-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full bg-primary-600 text-white dark:bg-primary-300 dark:text-primary-950 py-2.5 rounded-lg font-medium text-sm hover:bg-primary-700 dark:hover:bg-primary-200 transition disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {loading
                 ? mode === "login"
-                  ? "Signing in..."
-                  : "Creating account..."
+                  ? "Signing in…"
+                  : "Creating account…"
                 : mode === "login"
-                ? "Sign In"
-                : "Create Account"}
+                ? "Sign in"
+                : "Create account"}
             </button>
           </form>
         </div>

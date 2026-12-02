@@ -14,6 +14,7 @@ const paddingClasses: Record<Padding, string> = {
   lg: "p-6",
 };
 
+/** A sheet of card paper laid on the page. Flat: the edge rule does the work. */
 export const Card = forwardRef<HTMLDivElement, CardProps>(
   ({ padding = "md", hover = false, children, className = "", ...props }, ref) => {
     return (
@@ -22,8 +23,8 @@ export const Card = forwardRef<HTMLDivElement, CardProps>(
         className={`
           bg-card
           border border-border-subtle
-          rounded-xl shadow-card
-          ${hover ? "hover:shadow-md hover:border-border transition-all duration-150 cursor-pointer" : ""}
+          rounded-panel
+          ${hover ? "hover:border-border-strong transition-colors duration-150 cursor-pointer" : ""}
           ${paddingClasses[padding]}
           ${className}
         `}
@@ -45,7 +46,7 @@ export function CardHeader({
   className?: string;
 }) {
   return (
-    <div className={`flex items-center justify-between mb-4 ${className}`}>
+    <div className={`flex items-start justify-between gap-4 mb-4 ${className}`}>
       {children}
     </div>
   );
@@ -62,7 +63,7 @@ export function CardTitle({
 }) {
   return (
     <div className={className}>
-      <h3 className="font-semibold text-content-primary text-sm">
+      <h3 className="font-semibold text-content-primary text-[15px] leading-snug">
         {children}
       </h3>
       {subtitle && (

@@ -1,18 +1,20 @@
 import type { Metadata } from "next";
-import { Plus_Jakarta_Sans } from "next/font/google";
+import { Archivo } from "next/font/google";
 import "@/styles/globals.css";
 import { ThemeProvider } from "@/components/ThemeProvider";
 
-const jakarta = Plus_Jakarta_Sans({
+// One variable family. The width axis carries hierarchy:
+// expanded for figures and titles, normal for reading, semi-expanded for labels.
+const archivo = Archivo({
   subsets: ["latin"],
-  variable: "--font-jakarta",
+  variable: "--font-archivo",
   display: "swap",
-  weight: ["400", "500", "600", "700", "800"],
+  axes: ["wdth"],
 });
 
 export const metadata: Metadata = {
-  title: "MyFintech — Personal Finance Dashboard",
-  description: "Track your net worth, budgets, and investments in one place.",
+  title: "MyFintech",
+  description: "Your household's accounts, assets and debts in one ledger.",
 };
 
 export default function RootLayout({
@@ -21,7 +23,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" suppressHydrationWarning className={jakarta.variable}>
+    <html lang="en" suppressHydrationWarning className={archivo.variable}>
       <body>
         <ThemeProvider>{children}</ThemeProvider>
       </body>

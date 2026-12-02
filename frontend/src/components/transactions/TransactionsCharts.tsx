@@ -102,21 +102,21 @@ export default function TransactionsCharts({
                   <CartesianGrid strokeDasharray="4 4" stroke="#e4e8ed" strokeOpacity={0.5} vertical={false} />
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#7a8fa6" }} axisLine={false} tickLine={false} />
                   <YAxis yAxisId="amt" tickFormatter={(v) => v >= 1000 ? `$${(v / 1000).toFixed(0)}k` : `$${v}`} width={42} tick={{ fontSize: 11, fill: "#7a8fa6" }} axisLine={false} tickLine={false} />
-                  <YAxis yAxisId="rate" orientation="right" tickFormatter={(v) => `${v}%`} width={38} tick={{ fontSize: 11, fill: "#8b5cf6" }} axisLine={false} tickLine={false} />
+                  <YAxis yAxisId="rate" orientation="right" tickFormatter={(v) => `${v}%`} width={38} tick={{ fontSize: 11, fill: "#7A5BA6" }} axisLine={false} tickLine={false} />
                   <Tooltip
                     formatter={(v: number, name: string) => name === "savingsRate" ? [`${v}%`, "Savings rate"] : [fmt(v), name.charAt(0).toUpperCase() + name.slice(1)]}
                     contentStyle={{ fontSize: 12, borderRadius: 10, border: "1px solid #c8d2db", boxShadow: "0 4px 12px rgba(0,51,102,0.08)" }}
                     cursor={{ fill: "rgba(0,51,102,0.03)" }}
                   />
-                  <ReferenceLine yAxisId="amt" y={monthlyTrendAverages.income} stroke="#007A33" strokeDasharray="5 4" strokeOpacity={0.6} ifOverflow="extendDomain" />
-                  <ReferenceLine yAxisId="amt" y={monthlyTrendAverages.expenses} stroke="#f43f5e" strokeDasharray="5 4" strokeOpacity={0.6} ifOverflow="extendDomain" />
-                  <Bar yAxisId="amt" dataKey="income" name="income" fill="#007A33" radius={[4, 4, 0, 0]}>
+                  <ReferenceLine yAxisId="amt" y={monthlyTrendAverages.income} stroke="#2B7D4F" strokeDasharray="5 4" strokeOpacity={0.6} ifOverflow="extendDomain" />
+                  <ReferenceLine yAxisId="amt" y={monthlyTrendAverages.expenses} stroke="#B5443A" strokeDasharray="5 4" strokeOpacity={0.6} ifOverflow="extendDomain" />
+                  <Bar yAxisId="amt" dataKey="income" name="income" fill="#2B7D4F" radius={[4, 4, 0, 0]}>
                     {monthlyTrend.map((m) => <Cell key={m.key} opacity={dim(m)} />)}
                   </Bar>
-                  <Bar yAxisId="amt" dataKey="expenses" name="expenses" fill="#f43f5e" radius={[4, 4, 0, 0]}>
+                  <Bar yAxisId="amt" dataKey="expenses" name="expenses" fill="#B5443A" radius={[4, 4, 0, 0]}>
                     {monthlyTrend.map((m) => <Cell key={m.key} opacity={dim(m)} />)}
                   </Bar>
-                  <Line yAxisId="rate" dataKey="savingsRate" name="savingsRate" stroke="#8b5cf6" strokeWidth={2} dot={{ r: 2.5 }} connectNulls />
+                  <Line yAxisId="rate" dataKey="savingsRate" name="savingsRate" stroke="#7A5BA6" strokeWidth={2} dot={{ r: 2.5 }} connectNulls />
                 </ComposedChart>
               </ResponsiveContainer>
             );
@@ -173,7 +173,7 @@ export default function TransactionsCharts({
 
       {/* Row 2: Top Merchants by Spending */}
       {merchantSpend.length > 0 && (() => {
-        const MERCHANT_COLORS = ["#003366", "#007A33", "#0ea5e9", "#8b5cf6", "#14b8a6", "#94a3b8"];
+        const MERCHANT_COLORS = ["#2D4A8E", "#2B7D4F", "#4C93AE", "#7A5BA6", "#3B8C83", "#959E93"];
         const merchantTotal = merchantSpend.reduce((s, m) => s + m.amount, 0);
         return (
           <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 shadow-sm p-5">
@@ -279,12 +279,12 @@ export default function TransactionsCharts({
               <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#7a8fa6" }} axisLine={false} tickLine={false} />
               <YAxis tickFormatter={(v) => v >= 1000 ? `$${(v / 1000).toFixed(0)}k` : `$${v}`} width={42} tick={{ fontSize: 11, fill: "#7a8fa6" }} axisLine={false} tickLine={false} />
               <Tooltip formatter={(v: number, name: string) => [fmt(v), name.charAt(0).toUpperCase() + name.slice(1)]} contentStyle={{ fontSize: 12, borderRadius: 10, border: "1px solid #c8d2db", boxShadow: "0 4px 12px rgba(0,51,102,0.08)" }} cursor={{ fill: "rgba(0,51,102,0.03)" }} />
-              <Bar dataKey="income" name="income" fill="#007A33" radius={[4, 4, 0, 0]}>
+              <Bar dataKey="income" name="income" fill="#2B7D4F" radius={[4, 4, 0, 0]}>
                 {personBreakdown.map((p) => (
                   <Cell key={p.id} opacity={activePeople.length > 0 && !activePeople.includes(p.id) ? 0.35 : 1} />
                 ))}
               </Bar>
-              <Bar dataKey="expenses" name="expenses" fill="#f43f5e" radius={[4, 4, 0, 0]}>
+              <Bar dataKey="expenses" name="expenses" fill="#B5443A" radius={[4, 4, 0, 0]}>
                 {personBreakdown.map((p) => (
                   <Cell key={p.id} opacity={activePeople.length > 0 && !activePeople.includes(p.id) ? 0.35 : 1} />
                 ))}

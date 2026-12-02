@@ -158,12 +158,12 @@ export default function CurrentSpendChart({ transactions }: { transactions: Tran
             <AreaChart data={chartData} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
               <defs>
                 <linearGradient id="gradThis" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%"  stopColor="#007A33" stopOpacity={0.18} />
-                  <stop offset="95%" stopColor="#007A33" stopOpacity={0} />
+                  <stop offset="5%"  stopColor="#2B7D4F" stopOpacity={0.18} />
+                  <stop offset="95%" stopColor="#2B7D4F" stopOpacity={0} />
                 </linearGradient>
                 <linearGradient id="gradLast" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%"  stopColor="#94a3b8" stopOpacity={0.12} />
-                  <stop offset="95%" stopColor="#94a3b8" stopOpacity={0} />
+                  <stop offset="5%"  stopColor="#959E93" stopOpacity={0.12} />
+                  <stop offset="95%" stopColor="#959E93" stopOpacity={0} />
                 </linearGradient>
               </defs>
               <CartesianGrid strokeDasharray="4 4" stroke="#e4e8ed" strokeOpacity={0.5} vertical={false} />
@@ -179,11 +179,11 @@ export default function CurrentSpendChart({ transactions }: { transactions: Tran
               {/* Today vertical reference line */}
               <ReferenceLine
                 x={todayDay}
-                stroke="#007A33"
+                stroke="#2B7D4F"
                 strokeWidth={1.5}
                 strokeDasharray="3 3"
                 strokeOpacity={0.4}
-                label={{ value: "Today", position: "top", fontSize: 9, fill: "#007A33", fontWeight: 600 }}
+                label={{ value: "Today", position: "top", fontSize: 9, fill: "#2B7D4F", fontWeight: 600 }}
               />
               <Tooltip
                 content={<CustomTooltip />}
@@ -192,7 +192,7 @@ export default function CurrentSpendChart({ transactions }: { transactions: Tran
               <Area
                 type="monotone"
                 dataKey="lastMonth"
-                stroke="#94a3b8"
+                stroke="#959E93"
                 strokeWidth={1.5}
                 strokeDasharray="4 3"
                 fill="url(#gradLast)"
@@ -203,19 +203,19 @@ export default function CurrentSpendChart({ transactions }: { transactions: Tran
               <Area
                 type="monotone"
                 dataKey="thisMonth"
-                stroke="#007A33"
+                stroke="#2B7D4F"
                 strokeWidth={2}
                 fill="url(#gradThis)"
                 dot={false}
                 connectNulls
                 name="thisMonth"
-                activeDot={{ r: 5, stroke: "white", strokeWidth: 2, fill: "#007A33" }}
+                activeDot={{ r: 5, stroke: "white", strokeWidth: 2, fill: "#2B7D4F" }}
               />
               {/* Trendline for this month */}
               <Line
                 type="linear"
                 dataKey="trend"
-                stroke="#8b5cf6"
+                stroke="#7A5BA6"
                 strokeWidth={1.5}
                 strokeDasharray="5 4"
                 strokeOpacity={0.7}
@@ -237,11 +237,11 @@ export default function CurrentSpendChart({ transactions }: { transactions: Tran
           <span className="text-xs text-gray-500 dark:text-gray-400">{monthName}</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <svg width="20" height="2" className="overflow-visible"><line x1="0" y1="1" x2="20" y2="1" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 3" /></svg>
+          <svg width="20" height="2" className="overflow-visible"><line x1="0" y1="1" x2="20" y2="1" stroke="#959E93" strokeWidth="1.5" strokeDasharray="4 3" /></svg>
           <span className="text-xs text-gray-500 dark:text-gray-400">{lastMonthName}</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <svg width="20" height="2" className="overflow-visible"><line x1="0" y1="1" x2="20" y2="1" stroke="#8b5cf6" strokeWidth="1.5" strokeDasharray="5 4" strokeOpacity="0.7" /></svg>
+          <svg width="20" height="2" className="overflow-visible"><line x1="0" y1="1" x2="20" y2="1" stroke="#7A5BA6" strokeWidth="1.5" strokeDasharray="5 4" strokeOpacity="0.7" /></svg>
           <span className="text-xs text-gray-500 dark:text-gray-400">Trend</span>
         </div>
       </div>

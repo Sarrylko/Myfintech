@@ -32,6 +32,7 @@ import { useTheme } from "@/components/ThemeProvider";
 import UserMenu from "@/components/UserMenu";
 import CountryToggle from "@/components/CountryToggle";
 import { CurrencyProvider } from "@/lib/currency";
+import { RosetteMark } from "@/components/ui/Guilloche";
 import { ForexProvider } from "@/components/ForexProvider";
 
 type NavItem = {
@@ -104,7 +105,7 @@ function NavLink({
     <a
       href={item.href}
       onClick={onClick}
-      className={`nav-link group relative flex items-center gap-3 px-3 py-[7px] rounded-lg text-[13px] font-medium transition-all duration-100 ${
+      className={`nav-link group relative flex items-center gap-3 px-3 py-[7px] rounded-lg text-[14px] transition-all duration-100 ${
         active ? "nav-active" : ""
       }`}
     >
@@ -132,13 +133,9 @@ function SidebarContents({
       <div className="p-4 flex-1 overflow-y-auto sidebar-scroll">
         {/* Logo */}
         <div className="flex items-center justify-between mb-6 px-1">
-          <a href="/" className="flex items-center gap-2.5 group">
-            <div className="logo-gradient w-7 h-7 rounded-lg flex items-center justify-center shrink-0 shadow-xs">
-              <span className="text-white text-[11px] font-bold tracking-tight">
-                M
-              </span>
-            </div>
-            <span className="text-[14px] font-semibold tracking-tight text-sidebar-active-text">
+          <a href="/dashboard" className="flex items-center gap-2.5 group rounded-md">
+            <RosetteMark className="w-7 h-7 shrink-0 text-sidebar-indicator" />
+            <span className="text-[16px] font-semibold text-sidebar-active-text [font-stretch:120%] tracking-[-0.01em]">
               MyFintech
             </span>
           </a>
@@ -158,7 +155,7 @@ function SidebarContents({
         <nav>
           {navSections.map((section, i) => (
             <div key={section.label} className={i > 0 ? "mt-5" : ""}>
-              <p className="sidebar-section-label px-3 mb-1.5 text-[10px] font-semibold tracking-[0.1em] uppercase">
+              <p className="sidebar-section-label px-3 mb-1.5 text-[12px] font-medium">
                 {section.label}
               </p>
               <div className="space-y-0.5">
@@ -183,7 +180,7 @@ function SidebarContents({
         <button
           type="button"
           onClick={toggleTheme}
-          className="sidebar-btn w-full text-left text-[13px] px-3 py-[7px] rounded-lg flex items-center gap-3 transition-all duration-100"
+          className="sidebar-btn w-full text-left text-[14px] px-3 py-[7px] rounded-lg flex items-center gap-3 transition-all duration-100"
           aria-label="Toggle theme"
         >
           {theme === "dark" ? (
@@ -191,11 +188,11 @@ function SidebarContents({
           ) : (
             <Moon className="w-4 h-4 shrink-0" />
           )}
-          <span>{theme === "dark" ? "Light Mode" : "Dark Mode"}</span>
+          <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
         </button>
 
-        <p className="sidebar-section-label px-3 text-[11px] pt-1">
-          v{APP_VERSION}
+        <p className="sidebar-section-label px-3 text-[11px] pt-2">
+          Version {APP_VERSION}
         </p>
       </div>
     </>
@@ -220,16 +217,16 @@ export default function AppLayout({
     setDrawerOpen(false);
   }, [pathname]);
 
-  const currentPage =
-    allNavItems.find(
-      (item) => pathname === item.href || pathname.startsWith(item.href + "/")
-    )?.label ?? "MyFintech";
+  const isActive = (href: string) => pathname === href || pathname.startsWith(href + "/");
+  const currentPage = allNavItems.find((item) => isActive(item.href))?.label ?? "MyFintech";
+  const currentSection =
+    navSections.find((s) => s.items.some((item) => isActive(item.href)))?.label ?? null;
 
   return (
     <CurrencyProvider>
     <div className="min-h-screen flex">
       {/* ── Mobile top bar ─────────────────────────────────────── */}
-      <header className="md:hidden fixed top-0 left-0 right-0 z-40 h-14 bg-sidebar sidebar-surface flex items-center px-4 gap-3">
+      <header className="md:hidden fixed top-0 left-0 right-0 z-40 h-14 bg-sidebar sidebar-surface border-b border-sidebar-border flex items-center px-4 gap-3">
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
@@ -249,7 +246,7 @@ export default function AppLayout({
 
       {/* ── Mobile drawer backdrop ──────────────────────────────── */}
       <div
-        className={`md:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm transition-opacity duration-200 ${
+        className={`md:hidden fixed inset-0 z-50 bg-gray-950/50 transition-opacity duration-200 ${
           drawerOpen
             ? "opacity-100 pointer-events-auto"
             : "opacity-0 pointer-events-none"
@@ -282,12 +279,18 @@ export default function AppLayout({
       </aside>
 
       {/* ── Main content area ────────────────────────────────────── */}
-      <div className="flex-1 flex flex-col min-h-screen bg-page md:ml-60">
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen bg-page md:ml-60">
         {/* Desktop top header */}
-        <header className="header-surface hidden md:flex h-14 items-center justify-between px-6 shrink-0 sticky top-0 z-20">
-          <span className="text-sm font-semibold text-content-primary">
-            {currentPage}
-          </span>
+        <header className="header-surface hidden md:flex h-14 items-center justify-between px-8 shrink-0 sticky top-0 z-20">
+          <p className="text-[13px] text-content-muted">
+            {currentSection && currentSection !== "Overview" && (
+              <>
+                {currentSection}
+                <span className="mx-2 text-content-disabled" aria-hidden="true">/</span>
+              </>
+            )}
+            <span className="font-medium text-content-primary">{currentPage}</span>
+          </p>
           <div className="flex items-center gap-2">
             <CountryToggle />
             <UserMenu initialProfile={profile} onProfileUpdate={setProfile} />
@@ -295,7 +298,7 @@ export default function AppLayout({
         </header>
 
         {/* Page content */}
-        <main className="flex-1 p-6 pt-[4.5rem] md:pt-6">
+        <main className="flex-1 w-full max-w-[1440px] px-4 sm:px-8 pb-12 pt-[5rem] md:pt-8">
           <ForexProvider>{children}</ForexProvider>
         </main>
       </div>
