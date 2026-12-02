@@ -46,7 +46,10 @@ rebuild_api=0; migrate=0; restart_api=0; rebuild_frontend=0; compose_up=0; rebui
 has '^api/(requirements[^/]*\.txt|Dockerfile)$' && rebuild_api=1
 has '^api/alembic/versions/' && migrate=1
 has '^api/' && restart_api=1
-has '^frontend/(package(-lock)?\.json|Dockerfile|next\.config\.js)$' && rebuild_frontend=1
+# The frontend image bakes in everything under frontend/ (COPY . .) but only src/ and
+# public/ are bind-mounted, so any top-level file (tailwind/postcss/tsconfig/next config,
+# package.json, Dockerfile) needs a rebuild. The tsbuildinfo cache doesn't count.
+grep -v '\.tsbuildinfo$' <<<"$changed" | grep -qE '^frontend/[^/]+$' && rebuild_frontend=1
 has '^docker-compose\.yml$' && compose_up=1
 has '^mcp/' && rebuild_mcp=1
 has '^ai/(rag-api|ingest-worker)/' && rebuild_ai=1
