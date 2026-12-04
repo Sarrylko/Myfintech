@@ -71,6 +71,9 @@ CHILD_CREDIT_PHASEOUT = {"single": 200_000.0, "hoh": 200_000.0, "mfs": 200_000.0
 QBI_RATE = 0.20
 RESIDENTIAL_RECOVERY_YEARS = 27.5
 COMMERCIAL_RECOVERY_YEARS = 39.0
+# Appliances, carpet and furniture in a residential rental are 5-year MACRS property
+# (GDS, 200% declining balance, half-year convention): IRS Pub 946, Table A-1.
+FIVE_YEAR_MACRS_RATES = (0.20, 0.32, 0.192, 0.1152, 0.1152, 0.0576)
 HOME_OFFICE_RATE = 5.0               # simplified method, $ per sq ft
 HOME_OFFICE_MAX_SQFT = 300
 SAFE_HARBOR_HIGH_AGI = {"single": 150_000.0, "hoh": 150_000.0, "mfj": 150_000.0, "mfs": 75_000.0}

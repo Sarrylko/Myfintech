@@ -13,5 +13,6 @@
 - Appliances and small items costing ≤ $2,500 per invoice: record as a property expense with
   category `appliance` and `is_capex = false` (de minimis safe harbor, expensed in the year bought).
   Include sales tax, installation parts and haul-away in the amount.
-- Don't mark appliances `is_capex = true`: `api/app/services/schedule_e.py` depreciates every capex
-  item over the building's 27.5/39-year life, not the 5-year MACRS life appliances get.
+- To depreciate an appliance instead, mark it `is_capex = true` with category `appliance`:
+  `api/app/services/schedule_e.py` then uses 5-year MACRS (200% DB, half-year convention, spread over
+  six tax years). Other capex items use the building's 27.5/39-year straight-line life.

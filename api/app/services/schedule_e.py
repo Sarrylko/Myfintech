@@ -7,8 +7,9 @@ premiums, repairs the non-capex maintenance expenses. Mortgage interest is
 estimated from each loan's amortization (services/loan_split). Depreciation
 is straight-line over 27.5 years (39 for commercial) with the mid-month
 convention, on the purchase price plus closing costs less land, and on each
-capital improvement from the month it was made. Land defaults to 20% of the
-purchase price when its value isn't set.
+capital improvement from the month it was made. Capex appliances are 5-year
+MACRS property instead (200% declining balance, half-year convention). Land
+defaults to 20% of the purchase price when its value isn't set.
 """
 
 import uuid
@@ -59,6 +60,15 @@ def depreciation_for_year(basis: float, in_service: date, year: int, recovery_ye
     if remaining <= 0:
         return 0.0
     return annual * min(12, remaining) / 12
+
+
+def five_year_macrs_for_year(basis: float, in_service: date, year: int) -> float:
+    """5-year MACRS (GDS, 200% DB, half-year convention): six tax years from the
+    year the asset entered service, per IRS Pub 946 Table A-1."""
+    idx = year - in_service.year
+    if basis <= 0 or idx < 0 or idx >= len(tt.FIVE_YEAR_MACRS_RATES):
+        return 0.0
+    return basis * tt.FIVE_YEAR_MACRS_RATES[idx]
 
 
 async def build_schedule_e(db: AsyncSession, household_id: uuid.UUID, year: int) -> list[dict]:
@@ -128,14 +138,15 @@ async def build_schedule_e(db: AsyncSession, household_id: uuid.UUID, year: int)
                           if c.category not in ("insurance", "property_tax", "hoa"))
 
         expenses = (await db.execute(
-            select(MaintenanceExpense.expense_date, MaintenanceExpense.amount, MaintenanceExpense.is_capex).where(
+            select(MaintenanceExpense.expense_date, MaintenanceExpense.amount, MaintenanceExpense.is_capex,
+                   MaintenanceExpense.category).where(
                 MaintenanceExpense.property_id == prop.id,
                 MaintenanceExpense.category != "loan_principal",  # principal paydown is equity, not an expense
                 MaintenanceExpense.expense_date <= year_end,
             )
         )).all()
-        repairs = sum(float(a or 0) for d, a, capex in expenses if not capex and _as_date(d) >= year_start)
-        capex = sum(float(a or 0) for d, a, capex in expenses if capex and _as_date(d) >= year_start)
+        repairs = sum(float(a or 0) for d, a, capex, _ in expenses if not capex and _as_date(d) >= year_start)
+        capex = sum(float(a or 0) for d, a, capex, _ in expenses if capex and _as_date(d) >= year_start)
 
         mgmt_pct = 0.0
         if prop.is_property_managed:
@@ -158,9 +169,14 @@ async def build_schedule_e(db: AsyncSession, household_id: uuid.UUID, year: int)
         depreciation = 0.0
         if in_service and (prop.property_type or "").lower() != "land":
             depreciation = depreciation_for_year(building_basis, in_service, year, recovery)
-            for d, a, is_capex in expenses:
-                if is_capex and a:
-                    depreciation += depreciation_for_year(float(a), max(_as_date(d), in_service), year, recovery)
+            for d, a, is_capex, category in expenses:
+                if not (is_capex and a):
+                    continue
+                placed = max(_as_date(d), in_service)
+                if category == "appliance":
+                    depreciation += five_year_macrs_for_year(float(a), placed, year)
+                else:
+                    depreciation += depreciation_for_year(float(a), placed, year, recovery)
 
         total_opex = mgmt_fees + insurance + property_tax + hoa + repairs + other_fixed
         noi = gross_rents - total_opex
