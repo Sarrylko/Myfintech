@@ -1,10 +1,11 @@
 """Schedule E (rental income and expense) per US rental property for a tax year.
 
 Shared by the CPA CSV export and the tax projection. Gross rents are the
-payments received (cash basis), management fees a percentage of rent
-charged, fixed costs the annualized property costs and linked insurance
-premiums, repairs the non-capex maintenance expenses. Mortgage interest is
-estimated from each loan's amortization (services/loan_split). Depreciation
+payments received (cash basis), management fees the manager's actual fees
+(maintenance expenses in the management_fee category) when any are recorded
+for the year, else the property's fee percentage of rent charged, fixed
+costs the annualized property costs and linked insurance premiums, repairs
+the other non-capex maintenance expenses. Mortgage interest is estimated from each loan's amortization (services/loan_split). Depreciation
 is straight-line over 27.5 years (39 for commercial) with the mid-month
 convention, on the purchase price plus closing costs less land, and on each
 capital improvement to the building from the month it was made. Capex for
@@ -28,6 +29,7 @@ from app.services import tax_tables as tt
 from app.services.loan_split import interest_in_year
 
 DEFAULT_LAND_PCT = 0.20
+MGMT_FEE_CATEGORY = "management_fee"
 _COMMERCIAL_TYPES = {"commercial", "office", "retail", "industrial", "warehouse", "mixed_use"}
 
 
@@ -155,13 +157,21 @@ async def build_schedule_e(db: AsyncSession, household_id: uuid.UUID, year: int)
                 MaintenanceExpense.expense_date <= year_end,
             )
         )).all()
-        repairs = sum(float(a or 0) for d, a, capex, _ in expenses if not capex and _as_date(d) >= year_start)
-        capex = sum(float(a or 0) for d, a, capex, _ in expenses if capex and _as_date(d) >= year_start)
+        in_year = [(a, capex, cat) for d, a, capex, cat in expenses if _as_date(d) >= year_start]
+        actual_mgmt = sum(float(a or 0) for a, capex, cat in in_year if not capex and cat == MGMT_FEE_CATEGORY)
+        repairs = sum(float(a or 0) for a, capex, cat in in_year if not capex and cat != MGMT_FEE_CATEGORY)
+        capex = sum(float(a or 0) for a, capex, cat in in_year if capex)
 
+        # Management fees: what the manager actually charged (entered from their statements) when
+        # any is recorded for the year; otherwise the fee percentage on rent charged.
         mgmt_pct = 0.0
         if prop.is_property_managed:
             mgmt_pct = float(prop.management_fee_pct) if prop.management_fee_pct else 8.0
-        mgmt_fees = rent_charged * mgmt_pct / 100
+        if actual_mgmt > 0:
+            mgmt_fees, mgmt_fees_source = actual_mgmt, "actual"
+        else:
+            mgmt_fees = rent_charged * mgmt_pct / 100
+            mgmt_fees_source = "estimated" if mgmt_pct else None
 
         loans = (await db.execute(select(Loan).where(Loan.property_id == prop.id))).scalars().all()
         loan_balance = sum(float(l.current_balance or 0) for l in loans)
@@ -197,6 +207,7 @@ async def build_schedule_e(db: AsyncSession, household_id: uuid.UUID, year: int)
             "mgmt_pct": mgmt_pct,
             "gross_rents": gross_rents,
             "mgmt_fees": mgmt_fees,
+            "mgmt_fees_source": mgmt_fees_source,
             "insurance": insurance,
             "property_tax": property_tax,
             "hoa": hoa,
