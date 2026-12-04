@@ -71,6 +71,16 @@ CHILD_CREDIT_PHASEOUT = {"single": 200_000.0, "hoh": 200_000.0, "mfs": 200_000.0
 QBI_RATE = 0.20
 RESIDENTIAL_RECOVERY_YEARS = 27.5
 COMMERCIAL_RECOVERY_YEARS = 39.0
+# MACRS GDS half-year percentages (IRS Pub 946, Table A-1) for capital items that
+# aren't part of the building: appliances, carpet and furniture in a rental are
+# 5-year property; land improvements (landscaping, fences, driveways) are 15-year.
+MACRS_HALF_YEAR = {
+    5: (0.20, 0.32, 0.192, 0.1152, 0.1152, 0.0576),
+    15: (0.05, 0.095, 0.0855, 0.077, 0.0693, 0.0623, 0.059, 0.059, 0.0591, 0.059,
+         0.0591, 0.059, 0.0591, 0.059, 0.0591, 0.0295),
+}
+# Maintenance categories whose capex isn't a building component (which follows the building's life)
+CAPEX_RECOVERY_CLASS = {"appliance": 5, "landscaping": 15}
 HOME_OFFICE_RATE = 5.0               # simplified method, $ per sq ft
 HOME_OFFICE_MAX_SQFT = 300
 SAFE_HARBOR_HIGH_AGI = {"single": 150_000.0, "hoh": 150_000.0, "mfj": 150_000.0, "mfs": 75_000.0}
