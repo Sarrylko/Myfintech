@@ -1,14 +1,18 @@
 """Schedule E (rental income and expense) per US rental property for a tax year.
 
 Shared by the CPA CSV export and the tax projection. Gross rents are the
-payments received (cash basis), management fees a percentage of rent
-charged, fixed costs the annualized property costs and linked insurance
-premiums, repairs the non-capex maintenance expenses. Mortgage interest is
-estimated from each loan's amortization (services/loan_split). Depreciation
+payments received (cash basis), management fees the manager's actual fees
+(maintenance expenses in the management_fee category) when any are recorded
+for the year, else the property's fee percentage of rent charged, fixed
+costs the annualized property costs and linked insurance premiums, repairs
+the other non-capex maintenance expenses. Mortgage interest is estimated from each loan's amortization (services/loan_split). Depreciation
 is straight-line over 27.5 years (39 for commercial) with the mid-month
 convention, on the purchase price plus closing costs less land, and on each
-capital improvement from the month it was made. Land defaults to 20% of the
-purchase price when its value isn't set.
+capital improvement to the building from the month it was made. Capex for
+appliances (5-year) and landscaping (15-year land improvements) uses the MACRS
+half-year tables instead; bonus depreciation and the mid-quarter convention
+aren't modeled. Land defaults to 20% of the purchase price when its value
+isn't set.
 """
 
 import uuid
@@ -25,6 +29,7 @@ from app.services import tax_tables as tt
 from app.services.loan_split import interest_in_year
 
 DEFAULT_LAND_PCT = 0.20
+MGMT_FEE_CATEGORY = "management_fee"
 _COMMERCIAL_TYPES = {"commercial", "office", "retail", "industrial", "warehouse", "mixed_use"}
 
 
@@ -59,6 +64,23 @@ def depreciation_for_year(basis: float, in_service: date, year: int, recovery_ye
     if remaining <= 0:
         return 0.0
     return annual * min(12, remaining) / 12
+
+
+def macrs_for_year(basis: float, in_service: date, year: int, recovery_class: int) -> float:
+    """MACRS GDS with the half-year convention: the IRS table rate for the year in service."""
+    rates = tt.MACRS_HALF_YEAR[recovery_class]
+    i = year - in_service.year
+    if basis <= 0 or i < 0 or i >= len(rates):
+        return 0.0
+    return basis * rates[i]
+
+
+def capex_depreciation_for_year(amount: float, category: str | None, in_service: date, year: int,
+                                building_recovery_years: float) -> float:
+    recovery_class = tt.CAPEX_RECOVERY_CLASS.get((category or "").lower())
+    if recovery_class:
+        return macrs_for_year(amount, in_service, year, recovery_class)
+    return depreciation_for_year(amount, in_service, year, building_recovery_years)
 
 
 async def build_schedule_e(db: AsyncSession, household_id: uuid.UUID, year: int) -> list[dict]:
@@ -128,19 +150,28 @@ async def build_schedule_e(db: AsyncSession, household_id: uuid.UUID, year: int)
                           if c.category not in ("insurance", "property_tax", "hoa"))
 
         expenses = (await db.execute(
-            select(MaintenanceExpense.expense_date, MaintenanceExpense.amount, MaintenanceExpense.is_capex).where(
+            select(MaintenanceExpense.expense_date, MaintenanceExpense.amount, MaintenanceExpense.is_capex,
+                   MaintenanceExpense.category).where(
                 MaintenanceExpense.property_id == prop.id,
                 MaintenanceExpense.category != "loan_principal",  # principal paydown is equity, not an expense
                 MaintenanceExpense.expense_date <= year_end,
             )
         )).all()
-        repairs = sum(float(a or 0) for d, a, capex in expenses if not capex and _as_date(d) >= year_start)
-        capex = sum(float(a or 0) for d, a, capex in expenses if capex and _as_date(d) >= year_start)
+        in_year = [(a, capex, cat) for d, a, capex, cat in expenses if _as_date(d) >= year_start]
+        actual_mgmt = sum(float(a or 0) for a, capex, cat in in_year if not capex and cat == MGMT_FEE_CATEGORY)
+        repairs = sum(float(a or 0) for a, capex, cat in in_year if not capex and cat != MGMT_FEE_CATEGORY)
+        capex = sum(float(a or 0) for a, capex, cat in in_year if capex)
 
+        # Management fees: what the manager actually charged (entered from their statements) when
+        # any is recorded for the year; otherwise the fee percentage on rent charged.
         mgmt_pct = 0.0
         if prop.is_property_managed:
             mgmt_pct = float(prop.management_fee_pct) if prop.management_fee_pct else 8.0
-        mgmt_fees = rent_charged * mgmt_pct / 100
+        if actual_mgmt > 0:
+            mgmt_fees, mgmt_fees_source = actual_mgmt, "actual"
+        else:
+            mgmt_fees = rent_charged * mgmt_pct / 100
+            mgmt_fees_source = "estimated" if mgmt_pct else None
 
         loans = (await db.execute(select(Loan).where(Loan.property_id == prop.id))).scalars().all()
         loan_balance = sum(float(l.current_balance or 0) for l in loans)
@@ -158,9 +189,10 @@ async def build_schedule_e(db: AsyncSession, household_id: uuid.UUID, year: int)
         depreciation = 0.0
         if in_service and (prop.property_type or "").lower() != "land":
             depreciation = depreciation_for_year(building_basis, in_service, year, recovery)
-            for d, a, is_capex in expenses:
+            for d, a, is_capex, category in expenses:
                 if is_capex and a:
-                    depreciation += depreciation_for_year(float(a), max(_as_date(d), in_service), year, recovery)
+                    depreciation += capex_depreciation_for_year(
+                        float(a), category, max(_as_date(d), in_service), year, recovery)
 
         total_opex = mgmt_fees + insurance + property_tax + hoa + repairs + other_fixed
         noi = gross_rents - total_opex
@@ -175,6 +207,7 @@ async def build_schedule_e(db: AsyncSession, household_id: uuid.UUID, year: int)
             "mgmt_pct": mgmt_pct,
             "gross_rents": gross_rents,
             "mgmt_fees": mgmt_fees,
+            "mgmt_fees_source": mgmt_fees_source,
             "insurance": insurance,
             "property_tax": property_tax,
             "hoa": hoa,
